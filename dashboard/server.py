@@ -782,7 +782,7 @@ def api_vehicle_needs(q: dict) -> dict:
     # several cycles to build stock, while an upgraded industry can suddenly outgrow
     # a previously sufficient fleet. Use the game's thrown-away-cargo alert as the
     # purchase trigger, and recommend one additional ship at a time.
-    ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity
+    ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity, vs.state, vs.speed_ms, vs.load
                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                         WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='WATER'
                           AND v.icon_type='Ship' AND vs.line_id IS NOT NULL""", (gid, vsid))
@@ -844,13 +844,19 @@ def api_vehicle_needs(q: dict) -> dict:
                     "line_id": line_id, "line_name": ship_line_names.get(line_id) or f"#{line_id}",
                     "town_name": alert.get("industry_name"), "vehicle_type": "SHIP",
                     "vehicle_count": len(ships), "tram_count": len(ships),
-                    "empty_moving": 0, "in_depot": 0, "sell_vehicles": [],
+                    "empty_moving": sum(1 for x in ships if x.get("state") == "EN_ROUTE" and (x.get("speed_ms") or 0) > 0 and (x.get("load") or 0) == 0),
+                    "in_depot": sum(1 for x in ships if x.get("state") == "IN_DEPOT"), "sell_vehicles": [],
                     "buy_count": 0 if mixed else 1,
                     "stop_name": "mixed passenger/cargo" if mixed else "production lost",
                     "waiting": int(alert.get("amount") or 0), "capacity": largest_capacity,
                     "total_capacity": None, "recommendation": "review" if mixed else "buy",
                     "suggested_vehicle": preferred_model, "reason": "mixed" if mixed else "thrown_away",
                 })
+                if mixed:
+                    summary["ok"] += 1
+                else:
+                    summary["buy"] += 1
+                    summary["buy_vehicles"] += 1
 
     result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "sell": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
