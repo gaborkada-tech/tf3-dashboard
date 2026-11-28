@@ -597,7 +597,7 @@ def api_lines(q: dict) -> dict:
 
 
 def api_vehicle_needs(q: dict) -> dict:
-    """Tram and bus fleet advice from the latest vehicle and station snapshots."""
+    """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
     gid = _gid()
     vehicle_sid = one("SELECT MAX(x.snapshot_id) sid FROM vehicle_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
     station_sid = one("SELECT MAX(x.snapshot_id) sid FROM station_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
@@ -778,7 +778,81 @@ def api_vehicle_needs(q: dict) -> dict:
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
         })
-    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "sell": 1, "ok": 2}[x["recommendation"]],
+    # Ships: do not size the fleet from momentary fill level. A new industry can take
+    # several cycles to build stock, while an upgraded industry can suddenly outgrow
+    # a previously sufficient fleet. Use the game's thrown-away-cargo alert as the
+    # purchase trigger, and recommend one additional ship at a time.
+    ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity
+                        FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                        WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='WATER'
+                          AND v.icon_type='Ship' AND vs.line_id IS NOT NULL""", (gid, vsid))
+    ship_by_line: dict[int, list] = {}
+    for ship in ship_rows:
+        ship_by_line.setdefault(ship["line_id"], []).append(ship)
+
+    if ship_by_line:
+        latest_sid = one("SELECT MAX(snapshot_id) sid FROM snapshot WHERE game_id=?", (gid,))
+        alert_sid = latest_sid["sid"] if latest_sid else -1
+        cargo_sid = one("""SELECT MAX(ic.snapshot_id) sid FROM industry_cargo ic
+                           JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?""", (gid,))
+        waste_alerts = rows("""SELECT a.entity_id AS stock_list, a.amount, i.industry_id, i.name AS industry_name
+                               FROM alert a JOIN industry i ON i.game_id=? AND i.stock_list=a.entity_id
+                               WHERE a.snapshot_id=? AND a.kind='thrown_away_cargo'
+                                 AND COALESCE(a.amount,0)>0""", (gid, alert_sid))
+        output_by_industry: dict[int, set[int]] = {}
+        if cargo_sid and cargo_sid["sid"] is not None:
+            for cargo in rows("""SELECT industry_id, cargo_id FROM industry_cargo
+                                 WHERE snapshot_id=? AND direction='out'""", (cargo_sid["sid"],)):
+                output_by_industry.setdefault(cargo["industry_id"], set()).add(cargo["cargo_id"])
+        line_cargo: dict[int, set[int]] = {}
+        for cap in rows("""SELECT lc.line_id, lc.cargo_id FROM line_capacity lc
+                           JOIN line l ON l.game_id=? AND l.line_id=lc.line_id
+                           WHERE lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                                 JOIN snapshot sx USING(snapshot_id)
+                                                 WHERE sx.game_id=l.game_id AND x.line_id=l.line_id)""", (gid,)):
+            line_cargo.setdefault(cap["line_id"], set()).add(cap["cargo_id"])
+        cargo_keys = {r["cargo_id"]: r["key"] for r in rows(
+            "SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
+        ship_line_names = {r["line_id"]: r["name"] for r in rows(
+            "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
+        stops_by_name: dict[str, set[int]] = {}
+        for stop in rows("SELECT line_id, name FROM line_stop WHERE game_id=? AND gone IS NULL", (gid,)):
+            stops_by_name.setdefault((stop.get("name") or "").strip().casefold(), set()).add(stop["line_id"])
+
+        for alert in waste_alerts:
+            produced = output_by_industry.get(alert["industry_id"], set())
+            matching_lines = stops_by_name.get((alert.get("industry_name") or "").strip().casefold(), set())
+            for line_id in matching_lines:
+                ships = ship_by_line.get(line_id) or []
+                if not ships:
+                    continue
+                carried = line_cargo.get(line_id, set())
+                # Require an exported cargo match; never infer a purchase from a name alone.
+                if not carried or not (carried & produced):
+                    continue
+                has_passengers = any(cargo_keys.get(cid) == "passengers" for cid in carried)
+                has_freight = any(cargo_keys.get(cid) != "passengers" for cid in carried)
+                models: dict[str, list] = {}
+                for ship in ships:
+                    key = ship.get("model_key") or ship.get("model") or "unknown"
+                    models.setdefault(key, []).append(ship)
+                preferred_key, preferred_ships = max(models.items(), key=lambda item: len(item[1]))
+                preferred_model = preferred_ships[0].get("model") or preferred_key
+                largest_capacity = max((int(x.get("capacity") or 0) for x in ships), default=0)
+                mixed = has_passengers and has_freight
+                result.append({
+                    "line_id": line_id, "line_name": ship_line_names.get(line_id) or f"#{line_id}",
+                    "town_name": alert.get("industry_name"), "vehicle_type": "SHIP",
+                    "vehicle_count": len(ships), "tram_count": len(ships),
+                    "empty_moving": 0, "in_depot": 0, "sell_vehicles": [],
+                    "buy_count": 0 if mixed else 1,
+                    "stop_name": "mixed passenger/cargo" if mixed else "production lost",
+                    "waiting": int(alert.get("amount") or 0), "capacity": largest_capacity,
+                    "total_capacity": None, "recommendation": "review" if mixed else "buy",
+                    "suggested_vehicle": preferred_model, "reason": "mixed" if mixed else "thrown_away",
+                })
+
+    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "sell": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
     return {"lines": result, "summary": summary, "empty": False}
 
