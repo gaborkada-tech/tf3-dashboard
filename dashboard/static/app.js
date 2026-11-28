@@ -1102,10 +1102,10 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
       if (!parts.length) parts.push(t("tram_ok"));
+      if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
       const sellNames = l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–";
       const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : t("tram_tram");
-      if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const adviceClass = l.buy_count > 0 || l.recommendation === "review" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
       return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}">${esc(label)}</span></td><td>${esc(sellNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${int(l.in_depot || 0)}</td><td class="num">${int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num">${int(l.waiting)}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
