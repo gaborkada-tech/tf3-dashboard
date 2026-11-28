@@ -629,8 +629,7 @@ def api_vehicle_needs(q: dict) -> dict:
                             SUM(COALESCE(capacity, line_largest_capacity, 0)) AS total_capacity
                      FROM fleet_caps
                      GROUP BY line_id, vehicle_type""", (gid, vsid))
-    if not fleet:
-        return {"lines": [], "summary": {"buy": 0, "sell": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
+    # A save may use ships only; do not return early just because there are no bus/tram rows.
     fleet_by_line = {(r["line_id"], r["vehicle_type"]): r for r in fleet}
 
     # Passenger cargo has the language-neutral key "passengers".
