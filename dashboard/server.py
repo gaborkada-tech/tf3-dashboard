@@ -783,7 +783,7 @@ def api_vehicle_needs(q: dict) -> dict:
     ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity,
                                vs.state, vs.speed_ms, vs.load
                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
-                        WHERE v.game_id=? AND vs.snapshot_id=? AND v.line_id IS NOT NULL
+                        WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
                           AND (v.carrier='WATER' OR v.icon_type='Ship')""", (gid, vsid))
     ship_by_line: dict[int, list] = {}
     for ship in ship_rows:
