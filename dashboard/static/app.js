@@ -1107,7 +1107,14 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const sellNames = l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–";
       const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : t("tram_tram");
       const adviceClass = l.buy_count > 0 || l.recommendation === "review" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
-      return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}">${esc(label)}</span></td><td>${esc(sellNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${int(l.in_depot || 0)}</td><td class="num">${int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num">${int(l.waiting)}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+      const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
+      const stockCell = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
+        : int(l.waiting);
+      const stockTitle = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
+        : "";
+      return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${esc(sellNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${int(l.in_depot || 0)}</td><td class="num">${int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
   }
 
