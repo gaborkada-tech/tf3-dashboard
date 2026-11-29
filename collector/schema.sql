@@ -526,3 +526,10 @@ CREATE VIEW IF NOT EXISTS v_finance_series AS
 -- MAX walked every snapshot of the game for each line (~0.25 s per query on a 6000-snapshot game)
 CREATE INDEX IF NOT EXISTS ix_line_state_line ON line_state(line_id, snapshot_id);
 CREATE INDEX IF NOT EXISTS ix_line_capacity_line ON line_capacity(line_id, snapshot_id);
+
+-- Ship advice reads the all-time maximum industry stock and checks whether an
+-- empty ship has ever carried cargo. Cover both history lookups to avoid table scans.
+CREATE INDEX IF NOT EXISTS ix_industry_cargo_stock_history
+    ON industry_cargo(industry_id, cargo_id, direction, snapshot_id, stock);
+CREATE INDEX IF NOT EXISTS ix_vehicle_state_vehicle_line_load
+    ON vehicle_state(vehicle_id, line_id, load, snapshot_id);
