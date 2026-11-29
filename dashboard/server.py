@@ -806,8 +806,8 @@ def api_vehicle_needs(q: dict) -> dict:
                                                ic.shipped_year, ic.stock, ic.capacity,
                                                s.snapshot_id, s.game_time_ms
                                         FROM industry_cargo ic
-                                        JOIN industry i ON i.industry_id=ic.industry_id
                                         JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
+                                        JOIN industry i ON i.game_id=s.game_id AND i.industry_id=ic.industry_id
                                         WHERE i.game_id=? AND i.gone IS NULL AND i.is_warehouse IS NULL
                                           AND ic.direction='out'
                                           AND ic.snapshot_id IN (
