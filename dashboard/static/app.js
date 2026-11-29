@@ -1101,7 +1101,9 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const parts = [];
       if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
-      if (!parts.length) parts.push(t("tram_ok"));
+      if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
+      else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
+      else if (!parts.length) parts.push(t("tram_ok"));
       if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
       const sellNames = l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–";
