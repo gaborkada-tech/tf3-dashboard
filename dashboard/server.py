@@ -848,8 +848,8 @@ def api_vehicle_needs(q: dict) -> dict:
                     max_row = one("""SELECT MAX(ic.stock) AS max_stock
                                      FROM industry_cargo ic
                                      JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
-                                     WHERE s.game_id=? AND ic.industry_id=? AND ic.cargo_id=?
-                                       AND ic.direction='out'""", (gid, key[0], key[1])) or {}
+                                     WHERE s.game_id=? AND ic.snapshot_id<=? AND ic.industry_id=? AND ic.cargo_id=?
+                                       AND ic.direction='out'""", (gid, vsid, key[0], key[1])) or {}
                     max_stock_by_key[key] = int(max_row["max_stock"] or 0)
                 stock = int(current.get("stock") or 0)
                 stock_capacity = int(current.get("capacity") or 0)
