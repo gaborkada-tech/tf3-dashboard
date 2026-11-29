@@ -946,7 +946,8 @@ def api_vehicle_needs(q: dict) -> dict:
                 reason_text = "Could not match this cargo line to an industry's output stock."
 
             summary["buy"] += int(buy_count > 0)
-            summary["ok"] += int(recommendation == "ok")
+            summary["buy_vehicles"] += buy_count
+            summary["ok"] += int(buy_count == 0)
             result.append({
                 "line_id": line_id, "line_name": ship_line_names.get(line_id) or f"#{line_id}",
                 "town_name": pressure.get("industry_name") if pressure else None, "vehicle_type": "SHIP",
