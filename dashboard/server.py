@@ -484,7 +484,7 @@ def api_alerts(q: dict) -> dict:
         return {"alerts": []}
     sid = snap["snapshot_id"]
     gid = _gid()
-    # thrown_away_cargo: the game reports stock lists (= industries, through industry.stock_list), not lines
+    # thrown_away_cargo: cargo could not be unloaded because the destination stock list had no room; this is not a ship-line signal.
     # town_problem: api.engine.util.town.getTownProblems() flags towns as "Disconnected" with no further detail and the
     # game's own UI never shows it; it is still stored but not displayed (see docs/DETAILS.md)
     # a warehouse throwing cargo away (mod rev 29+ exports warehouses with is_warehouse = 1): no Industries tab link
