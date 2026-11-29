@@ -672,6 +672,7 @@ def api_vehicle_needs(q: dict) -> dict:
         demand = group_demand.get(stop["station_group"], {})
         stop_by_line.setdefault(stop["line_id"], []).append({
             "stop_name": stop.get("name") or demand.get("station_name"),
+            "station_group": stop.get("station_group"),
             "town_name": demand.get("town_name"),
             "waiting_pax": int(demand.get("waiting") or 0),
         })
@@ -812,13 +813,36 @@ def api_vehicle_needs(q: dict) -> dict:
                                        WHERE ic.snapshot_id=? AND ic.direction='out'
                                          AND i.gone IS NULL AND i.is_warehouse IS NULL""", (gid, vsid))
         industry_current: dict[tuple[int, int], dict] = {}
+        industry_by_stock_list: dict[int, list[tuple[int, int]]] = {}
         industry_by_name: dict[str, list[tuple[int, int]]] = {}
         for item in current_industry_rows:
             key = (item["industry_id"], item["cargo_id"])
             industry_current[key] = item
+            stock_list = item.get("stock_list")
+            if stock_list is not None:
+                industry_by_stock_list.setdefault(int(stock_list), []).append(key)
             name_key = (item.get("name") or "").strip().casefold()
-            if name_key and key not in industry_by_name.setdefault(name_key, []):
-                industry_by_name[name_key].append(key)
+            if name_key:
+                industry_by_name.setdefault(name_key, []).append(key)
+
+        # The station catchment is the authoritative link between a loading stop
+        # and an industry. Names are not reliable: the stop can be named after a
+        # nearby dock/town while the industry has a different name.
+        catch_by_group: dict[int, set[int]] = {}
+        for station in rows("SELECT station_group, catch FROM station WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL", (gid,)):
+            try:
+                catch = json.loads(station.get("catch") or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(catch, list):
+                continue
+            group = int(station["station_group"])
+            for entry in catch:
+                if not isinstance(entry, dict) or entry.get("kind") == "warehouse":
+                    continue
+                stock_list = entry.get("stock_list")
+                if stock_list is not None:
+                    catch_by_group.setdefault(group, set()).add(int(stock_list))
 
         # Cache the all-time high per industry/output-cargo pair for this API request.
         # This is a targeted MAX query, not a join across the latest 16 snapshots.
@@ -837,8 +861,17 @@ def api_vehicle_needs(q: dict) -> dict:
             matched_keys: list[tuple[int, int]] = []
             if has_freight:
                 for stop in stop_by_line.get(line_id, []):
-                    stop_key = (stop.get("stop_name") or "").strip().casefold()
-                    for key in industry_by_name.get(stop_key, []):
+                    # Prefer the station's exported catchment stock_list -> industry
+                    # stock_list relation; fall back to exact names for older exports
+                    # that do not include catchment metadata.
+                    stock_lists = catch_by_group.get(stop.get("station_group"), set())
+                    stop_matches: list[tuple[int, int]] = []
+                    for stock_list in stock_lists:
+                        stop_matches.extend(industry_by_stock_list.get(stock_list, []))
+                    if not stop_matches:
+                        stop_key = (stop.get("stop_name") or "").strip().casefold()
+                        stop_matches = industry_by_name.get(stop_key, [])
+                    for key in stop_matches:
                         if key[1] in carried and key not in matched_keys:
                             matched_keys.append(key)
 
