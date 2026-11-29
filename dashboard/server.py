@@ -903,8 +903,8 @@ def api_vehicle_needs(q: dict) -> dict:
                     # the same full pile from immediately triggering another purchase.
                     count_history = rows("""SELECT vs.snapshot_id, s.game_time_ms, COUNT(*) AS vehicle_count
                                             FROM vehicle_state vs
-                                            JOIN vehicle v ON v.vehicle_id=vs.vehicle_id
                                             JOIN snapshot s ON s.snapshot_id=vs.snapshot_id
+                                            JOIN vehicle v ON v.game_id=s.game_id AND v.vehicle_id=vs.vehicle_id
                                             WHERE s.game_id=? AND vs.line_id=?
                                               AND (v.carrier='WATER' OR v.icon_type='Ship')
                                               AND vs.snapshot_id IN (
