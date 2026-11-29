@@ -883,7 +883,7 @@ def api_vehicle_needs(q: dict) -> dict:
                     persistent_high and stock_pct >= 0.90
                     and stock_delta >= -0.05 * stock_capacity
                 )
-                pressure_retained = persistent_high and stock_pct >= 0.80 and recent_above_exit
+                pressure_retained = persistent_high and recent_above_exit
                 measurements.append({
                     "industry_id": key[0], "cargo_id": key[1], "industry_name": current.get("name"),
                     "stock": stock, "stock_capacity": stock_capacity, "stock_pct": stock_pct,
