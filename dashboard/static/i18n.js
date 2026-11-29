@@ -33,13 +33,13 @@ window.I18N = {
     dur_s: "{n} s", dur_m: "{n} min", dur_h: "{n} h",
     // tabs
     tab_overview: "Operations", tab_vehicles: "Vehicles", tab_lines: "Lines", tab_map: "Map", tab_towns: "Towns", tab_industries: "Industries", tab_stations: "Stations & depots", tab_finance: "Finances", tab_mechanics: "Mechanics", tab_vehicle_needs: "Vehicle needs",
-    tram_needs_hint: "Buses, trams and ships · recommendations are advisory; no vehicles are bought or sold automatically. Ship purchases are triggered by actual industry cargo waste, one ship at a time.",
+    tram_needs_hint: "Buses, trams and ships · recommendations are advisory; no vehicles are bought or sold automatically. Ship purchases are based on sustained high industry stock and production exceeding shipped output; one ship at a time.",
     tram_buy_count: "Lines with vehicles to buy", tram_sell_count: "Lines with vehicles to sell", tram_ok_count: "Lines with no change",
     tram_no_lines: "No active bus, tram or ship lines, or no current vehicle data.",
     tram_city: "City", tram_line: "Line", tram_recommendation: "Recommendation", tram_sell_vehicles: "Vehicle(s) to sell", tram_total: "Vehicles", tram_in_depot: "In depot",
-    tram_empty_moving: "Empty vehicles moving", tram_busiest_stop: "Demand stop", tram_waiting: "Demand / cargo lost", tram_capacity: "Largest vehicle capacity",
+    tram_empty_moving: "Empty vehicles moving", tram_busiest_stop: "Demand stop", tram_waiting: "Waiting / industry stock", tram_capacity: "Largest vehicle capacity",
     tram_buy: "Buy", tram_sell: "Sell surplus vehicle(s)", tram_ok: "No change", tram_bus: "Bus", tram_tram: "Tram", tram_ship: "Ship",
-    tram_suggested_vehicle: "Preferred ship model", tram_mixed_warning: "Separate passenger and cargo traffic",
+    tram_suggested_vehicle: "Preferred ship model", tram_mixed_warning: "Separate passenger and cargo traffic",\n    tram_ship_stock_tip: "Industry stock; hover for production and shipping details.", tram_ship_production: "Produced", tram_ship_shipped: "Shipped", tram_ship_history: "High-stock history");
     wiki_open: "Open in browser", wiki_note: "TF3 Mechanics, the community wiki of the game's mechanics. Needs an internet connection.",
     // overview
     fleet_in_service: "Fleet in service", samples: "{n} samples", by_carrier: "By carrier", alerts: "Alerts", none: "none",
