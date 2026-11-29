@@ -806,7 +806,7 @@ def api_vehicle_needs(q: dict) -> dict:
 
         # Read only the current industry output snapshot. The previous rolling-history
         # window and 30-day persistence check were too restrictive for full warehouses.
-        current_industry_rows = rows("""SELECT i.industry_id, i.name, ic.cargo_id, ic.produced_year,
+        current_industry_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, ic.cargo_id, ic.produced_year,
                                               ic.shipped_year, ic.stock, ic.capacity
                                        FROM industry_cargo ic
                                        JOIN industry i ON i.game_id=? AND i.industry_id=ic.industry_id
