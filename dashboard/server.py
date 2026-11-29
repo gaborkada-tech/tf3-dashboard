@@ -611,6 +611,13 @@ def api_vehicle_needs(q: dict) -> dict:
         return {"lines": [], "summary": {"buy": 0, "sell": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
     vsid = vehicle_sid["sid"]
     ssid = station_sid["sid"] if station_sid and station_sid["sid"] is not None else -1
+    # Industry cargo is exported on its own cadence, independently of vehicle snapshots.
+    # Never assume both sections share a snapshot_id: use the latest industry-cargo snapshot
+    # belonging to this game, or a valid ship line can briefly appear as "industry not matched".
+    industry_sid_row = one("""SELECT MAX(x.snapshot_id) sid
+                              FROM industry_cargo x JOIN snapshot s USING(snapshot_id)
+                              WHERE s.game_id=?""", (gid,))
+    industry_sid = industry_sid_row["sid"] if industry_sid_row and industry_sid_row["sid"] is not None else -1
 
     # Buses are ROAD carriers with the Bus icon; trams have their own carrier.
     fleet = rows("""WITH fleet_rows AS (
@@ -814,7 +821,7 @@ def api_vehicle_needs(q: dict) -> dict:
                                        FROM industry_cargo ic
                                        JOIN industry i ON i.game_id=? AND i.industry_id=ic.industry_id
                                        WHERE ic.snapshot_id=? AND ic.direction='out'
-                                         AND i.gone IS NULL AND i.is_warehouse IS NULL""", (gid, vsid))
+                                         AND i.gone IS NULL AND i.is_warehouse IS NULL""", (gid, industry_sid))
         industry_current: dict[tuple[int, int], dict] = {}
         industry_by_stock_list: dict[int, list[tuple[int, int]]] = {}
         industry_by_name: dict[str, list[tuple[int, int]]] = {}
@@ -895,20 +902,20 @@ def api_vehicle_needs(q: dict) -> dict:
                                              JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
                                              WHERE s.game_id=? AND ic.snapshot_id<=? AND ic.industry_id=?
                                                AND ic.cargo_id=? AND ic.direction='out'""",
-                                          (gid, vsid, key[0], key[1])) or {}
+                                          (gid, industry_sid, key[0], key[1])) or {}
                             max_stock = int(max_row["max_stock"] or 0)
                         else:
                             max_stock, last_snapshot_id = cached
-                            if vsid > last_snapshot_id:
+                            if industry_sid > last_snapshot_id:
                                 max_row = one("""SELECT MAX(ic.stock) AS max_stock
                                                  FROM industry_cargo ic
                                                  JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
                                                  WHERE s.game_id=? AND ic.snapshot_id>? AND ic.snapshot_id<=?
                                                    AND ic.industry_id=? AND ic.cargo_id=? AND ic.direction='out'""",
-                                              (gid, last_snapshot_id, vsid, key[0], key[1])) or {}
+                                              (gid, last_snapshot_id, industry_sid, key[0], key[1])) or {}
                                 max_stock = max(max_stock, int(max_row["max_stock"] or 0))
                         max_stock = max(max_stock, stock)
-                        _ship_stock_max_cache[cache_key] = (max_stock, max(vsid, cached[1]) if cached else vsid)
+                        _ship_stock_max_cache[cache_key] = (max_stock, max(industry_sid, cached[1]) if cached else industry_sid)
                     max_stock_by_key[key] = max_stock
                 max_stock = max_stock_by_key[key]
                 stock_pct = stock / stock_capacity if stock_capacity > 0 else 0
