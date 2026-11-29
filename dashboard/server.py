@@ -800,8 +800,8 @@ def api_vehicle_needs(q: dict) -> dict:
         cargo_keys = {r["cargo_id"]: r["key"] for r in rows(
             "SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
 
-        # Industry cargo is exported on slow snapshots. Keep the last eight samples so a
-        # newly established industry's initially full pile is not mistaken for a capacity problem.
+        # Keep a wider history window: ship advice must be based on a sustained stock trend,
+        # not on a single snapshot or a short rolling-window boundary.
         industry_history_rows = rows("""SELECT i.industry_id, i.name, ic.cargo_id, ic.produced_year,
                                                ic.shipped_year, ic.stock, ic.capacity,
                                                s.snapshot_id, s.game_time_ms
@@ -815,7 +815,7 @@ def api_vehicle_needs(q: dict) -> dict:
                                               FROM industry_cargo x
                                               JOIN snapshot sx ON sx.snapshot_id=x.snapshot_id
                                               WHERE sx.game_id=?
-                                              ORDER BY x.snapshot_id DESC LIMIT 8)
+                                              ORDER BY x.snapshot_id DESC LIMIT 16)
                                         ORDER BY i.industry_id, ic.cargo_id, s.snapshot_id DESC""", (gid, gid))
         industry_history: dict[tuple[int, int], list] = {}
         industry_by_name: dict[str, list[tuple[int, int]]] = {}
@@ -868,14 +868,30 @@ def api_vehicle_needs(q: dict) -> dict:
                     if (sample.get("capacity") or 0) > 0
                     and (sample.get("stock") or 0) / sample["capacity"] >= 0.90
                 )
+                stock_delta = stock - int(oldest.get("stock") or 0)
+                recent_samples = history[:3]
+                recent_above_exit = sum(
+                    1 for sample in recent_samples
+                    if (sample.get("capacity") or 0) > 0
+                    and (sample.get("stock") or 0) / sample["capacity"] >= 0.80
+                ) >= 2
                 persistent_high = len(history) >= 3 and span_ms >= persistence_ms and high_samples >= 3
+                # Enter at 90% only when stock has not materially fallen over the observation
+                # window. Once pressure is established, retain it down to 80% (2 of the latest
+                # 3 samples), so ordinary snapshot fluctuations do not make the advice flicker.
+                pressure_entry = (
+                    persistent_high and stock_pct >= 0.90
+                    and stock_delta >= -0.05 * stock_capacity
+                )
+                pressure_retained = persistent_high and stock_pct >= 0.80 and recent_above_exit
                 measurements.append({
                     "industry_id": key[0], "cargo_id": key[1], "industry_name": current.get("name"),
                     "stock": stock, "stock_capacity": stock_capacity, "stock_pct": stock_pct,
                     "produced_year": produced, "shipped_year": shipped,
-                    "stock_delta": stock - int(oldest.get("stock") or 0),
+                    "stock_delta": stock_delta,
                     "history_days": span_ms / millis_per_day if millis_per_day else 0,
                     "persistent_high": persistent_high,
+                    "pressure_active": pressure_entry or pressure_retained,
                 })
             pressure = max(measurements, key=lambda x: (x["stock_pct"], x["produced_year"] - x["shipped_year"])) if measurements else None
 
@@ -897,50 +913,49 @@ def api_vehicle_needs(q: dict) -> dict:
                 reason = "mixed"
                 reason_text = "Passenger and cargo traffic share this line."
             elif has_freight and pressure:
-                net_production = pressure["produced_year"] - pressure["shipped_year"]
-                if pressure["stock_capacity"] > 0 and pressure["stock_pct"] >= 0.90 and net_production > 0:
-                    # A fleet increase starts a 30-game-day observation window. This prevents
-                    # the same full pile from immediately triggering another purchase.
-                    count_history = rows("""SELECT vs.snapshot_id, s.game_time_ms, COUNT(*) AS vehicle_count
-                                            FROM vehicle_state vs
-                                            JOIN snapshot s ON s.snapshot_id=vs.snapshot_id
-                                            JOIN vehicle v ON v.game_id=s.game_id AND v.vehicle_id=vs.vehicle_id
-                                            WHERE s.game_id=? AND vs.line_id=?
-                                              AND (v.carrier='WATER' OR v.icon_type='Ship')
-                                              AND vs.snapshot_id IN (
-                                                  SELECT snapshot_id FROM snapshot
-                                                  WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 50)
-                                            GROUP BY vs.snapshot_id, s.game_time_ms
-                                            ORDER BY vs.snapshot_id ASC""", (gid, line_id, gid))
-                    last_change_game_ms = None
-                    previous_count = None
-                    for sample in count_history:
-                        sample_count = int(sample.get("vehicle_count") or 0)
-                        if previous_count is not None and sample_count != previous_count:
-                            last_change_game_ms = sample.get("game_time_ms")
-                        previous_count = sample_count
-                    recently_changed = (
-                        last_change_game_ms is not None and now_game_ms is not None
-                        and now_game_ms - last_change_game_ms < persistence_ms
+                # A fleet change starts a 30-game-day observation window. The count is
+                # evaluated independently of stock pressure so the cooldown cannot be skipped
+                # merely because the current annualized production/shipping rates fluctuate.
+                count_history = rows("""SELECT vs.snapshot_id, s.game_time_ms, COUNT(*) AS vehicle_count
+                                        FROM vehicle_state vs
+                                        JOIN snapshot s ON s.snapshot_id=vs.snapshot_id
+                                        JOIN vehicle v ON v.game_id=s.game_id AND v.vehicle_id=vs.vehicle_id
+                                        WHERE s.game_id=? AND vs.line_id=?
+                                          AND (v.carrier='WATER' OR v.icon_type='Ship')
+                                          AND vs.snapshot_id IN (
+                                              SELECT snapshot_id FROM snapshot
+                                              WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 50)
+                                        GROUP BY vs.snapshot_id, s.game_time_ms
+                                        ORDER BY vs.snapshot_id ASC""", (gid, line_id, gid))
+                last_change_game_ms = None
+                previous_count = None
+                for sample in count_history:
+                    sample_count = int(sample.get("vehicle_count") or 0)
+                    if previous_count is not None and sample_count != previous_count:
+                        last_change_game_ms = sample.get("game_time_ms")
+                    previous_count = sample_count
+                recently_changed = (
+                    last_change_game_ms is not None and now_game_ms is not None
+                    and now_game_ms - last_change_game_ms < persistence_ms
+                )
+                if pressure["stock_capacity"] > 0 and pressure["pressure_active"] and not recently_changed:
+                    recommendation = "buy"
+                    buy_count = 1
+                    reason = "stock_pressure"
+                    reason_text = (
+                        f'{pressure["industry_name"]}: stock {pressure["stock"]}/{pressure["stock_capacity"]} '
+                        f'({pressure["stock_pct"]:.0%}), stock change {pressure["stock_delta"]:+d} '
+                        f'over {pressure["history_days"]:.0f} game days. Add one ship.'
                     )
-                    if pressure["persistent_high"] and not recently_changed:
-                        recommendation = "buy"
-                        buy_count = 1
-                        reason = "stock_pressure"
-                        reason_text = (
-                            f'{pressure["industry_name"]}: stock {pressure["stock"]}/{pressure["stock_capacity"]} '
-                            f'({pressure["stock_pct"]:.0%}), production {pressure["produced_year"]:.0f}/year, '
-                            f'shipped {pressure["shipped_year"]:.0f}/year. Add one ship.'
-                        )
-                    elif recently_changed:
-                        reason = "fleet_cooldown"
-                        reason_text = "A ship was recently added or removed; observing the result before recommending another."
-                    else:
-                        reason = "observing"
-                        reason_text = "Industry stock is high, but it has not remained high long enough to recommend another ship."
+                elif recently_changed:
+                    reason = "fleet_cooldown"
+                    reason_text = "A ship was recently added or removed; observing the result before recommending another."
+                elif pressure["stock_capacity"] > 0 and pressure["stock_pct"] >= 0.80 and pressure["persistent_high"]:
+                    reason = "observing"
+                    reason_text = "Industry stock remains elevated, but its recent trend does not yet justify another ship."
                 else:
                     reason = "balanced"
-                    reason_text = "Industry stock or production/shipping balance does not currently justify another ship."
+                    reason_text = "Industry stock is not persistently high enough to justify another ship."
             elif has_freight:
                 reason = "unmatched"
                 reason_text = "Could not match this cargo line to an industry's output stock."
