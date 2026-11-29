@@ -40,6 +40,9 @@ _local = threading.local()
 DB_PATH: Path = DEFAULT_DB
 # Per-process high-water cache for ship industry stock. Values are (max_stock, last_snapshot_id).
 _ship_stock_max_cache: dict[tuple[int, int, int], tuple[int, int]] = {}
+# Keep a stock-record purchase request stable across small stock fluctuations.
+# Cleared only when an empty, not-yet-proven ship is observed on that line.
+_ship_purchase_pending: set[tuple[int, int, int, int]] = set()
 _ship_stock_max_lock = threading.Lock()
 # folder watched by the mod for dashboard -> game commands (same folder as live.lua); resolved in main()
 CMD_DIR: Path | None = None
@@ -938,6 +941,21 @@ def api_vehicle_needs(q: dict) -> dict:
                                                    AND COALESCE(old.load,0)>0
                                              )
                                            ORDER BY v.name, v.vehicle_id""", (gid, vsid, line_id))
+            # Latch the purchase request once the industry reaches its all-time
+            # stock record. A temporary dip (for example 300 -> 299) must not
+            # make the recommendation disappear. Clear it only after an empty
+            # ship with no previous cargo-load evidence is present on this line.
+            if pressure:
+                pending_key = (gid, line_id, pressure["industry_id"], pressure["cargo_id"])
+                with _ship_stock_max_lock:
+                    if unproven_empty_ships:
+                        _ship_purchase_pending.discard(pending_key)
+                    elif pressure["pressure_active"]:
+                        _ship_purchase_pending.add(pending_key)
+                    pressure["purchase_pending"] = pending_key in _ship_purchase_pending
+            else:
+                pressure = None
+
             models: dict[str, list] = {}
             for ship in ships:
                 model_key = ship.get("model_key") or ship.get("model") or "unknown"
@@ -956,7 +974,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 reason = "mixed"
                 reason_text = "Passenger and cargo traffic share this line."
             elif has_freight and pressure:
-                if pressure["pressure_active"] and not unproven_empty_ships:
+                if pressure.get("purchase_pending") and not unproven_empty_ships:
                     recommendation = "buy"
                     buy_count = 1
                     reason = "stock_record_high"
@@ -965,7 +983,7 @@ def api_vehicle_needs(q: dict) -> dict:
                         f'{pressure["stock_capacity"]} reached the all-time high '
                         f'({pressure["max_stock"]}). Add one ship.'
                     )
-                elif pressure["pressure_active"]:
+                elif pressure.get("purchase_pending"):
                     reason = "new_ship_already_assigned"
                     reason_text = (
                         f'{pressure["industry_name"]}: stock is at its all-time high, '
