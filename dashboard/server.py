@@ -38,6 +38,9 @@ MUSIC_EXT = {".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".w
 
 _local = threading.local()
 DB_PATH: Path = DEFAULT_DB
+# Per-process high-water cache for ship industry stock. Values are (max_stock, last_snapshot_id).
+_ship_stock_max_cache: dict[tuple[int, int, int], tuple[int, int]] = {}
+_ship_stock_max_lock = threading.Lock()
 # folder watched by the mod for dashboard -> game commands (same folder as live.lua); resolved in main()
 CMD_DIR: Path | None = None
 CMD_DIR_FIXED = False          # True when --cmd-dir / config.json / env pins the folder
@@ -844,15 +847,33 @@ def api_vehicle_needs(q: dict) -> dict:
                 current = industry_current.get(key)
                 if not current:
                     continue
-                if key not in max_stock_by_key:
-                    max_row = one("""SELECT MAX(ic.stock) AS max_stock
-                                     FROM industry_cargo ic
-                                     JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
-                                     WHERE s.game_id=? AND ic.snapshot_id<=? AND ic.industry_id=? AND ic.cargo_id=?
-                                       AND ic.direction='out'""", (gid, vsid, key[0], key[1])) or {}
-                    max_stock_by_key[key] = int(max_row["max_stock"] or 0)
                 stock = int(current.get("stock") or 0)
                 stock_capacity = int(current.get("capacity") or 0)
+                if key not in max_stock_by_key:
+                    cache_key = (gid, key[0], key[1])
+                    with _ship_stock_max_lock:
+                        cached = _ship_stock_max_cache.get(cache_key)
+                        if cached is None:
+                            max_row = one("""SELECT MAX(ic.stock) AS max_stock
+                                             FROM industry_cargo ic
+                                             JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
+                                             WHERE s.game_id=? AND ic.snapshot_id<=? AND ic.industry_id=?
+                                               AND ic.cargo_id=? AND ic.direction='out'""",
+                                          (gid, vsid, key[0], key[1])) or {}
+                            max_stock = int(max_row["max_stock"] or 0)
+                        else:
+                            max_stock, last_snapshot_id = cached
+                            if vsid > last_snapshot_id:
+                                max_row = one("""SELECT MAX(ic.stock) AS max_stock
+                                                 FROM industry_cargo ic
+                                                 JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
+                                                 WHERE s.game_id=? AND ic.snapshot_id>? AND ic.snapshot_id<=?
+                                                   AND ic.industry_id=? AND ic.cargo_id=? AND ic.direction='out'""",
+                                              (gid, last_snapshot_id, vsid, key[0], key[1])) or {}
+                                max_stock = max(max_stock, int(max_row["max_stock"] or 0))
+                        max_stock = max(max_stock, stock)
+                        _ship_stock_max_cache[cache_key] = (max_stock, max(vsid, cached[1]) if cached else vsid)
+                    max_stock_by_key[key] = max_stock
                 max_stock = max_stock_by_key[key]
                 stock_pct = stock / stock_capacity if stock_capacity > 0 else 0
                 measurements.append({
