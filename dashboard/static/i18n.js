@@ -40,7 +40,7 @@ window.I18N = {
     tram_empty_moving: "Empty vehicles moving", tram_busiest_stop: "Demand stop / industry", tram_waiting: "Waiting / industry stock", tram_capacity: "Largest vehicle capacity",
     tram_buy: "Buy", tram_sell: "Sell surplus vehicle(s)", tram_ok: "No change", tram_bus: "Bus", tram_tram: "Tram", tram_ship: "Ship",
     tram_suggested_vehicle: "Preferred ship model", tram_mixed_warning: "Separate passenger and cargo traffic",
-    tram_ship_stock_tip: "Industry stock; hover for production and shipping details.", tram_ship_production: "Produced", tram_ship_shipped: "Shipped", tram_ship_history: "High-stock history",
+    tram_ship_stock_tip: "Industry stock; hover for production and shipping details.", tram_ship_production: "Produced", tram_ship_shipped: "Shipped", tram_ship_history: "High-stock history", tram_observe: "Observe stock", tram_cooldown: "Wait after fleet change",
     wiki_open: "Open in browser", wiki_note: "TF3 Mechanics, the community wiki of the game's mechanics. Needs an internet connection.",
     // overview
     fleet_in_service: "Fleet in service", samples: "{n} samples", by_carrier: "By carrier", alerts: "Alerts", none: "none",
