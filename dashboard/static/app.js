@@ -1084,10 +1084,11 @@ const rgbLit = (r, g, b, minY = 0.42) => {
 
   async function renderVehicleNeeds() {
     const d = await api("/api/vehicle_needs");
-    const lines = d.lines || [], sum = d.summary || { buy: 0, sell: 0, ok: 0 };
+    const lines = d.lines || [], sum = d.summary || { buy: 0, sell: 0, expand: 0, ok: 0 };
     $("#tram-needs-summary").innerHTML = [
       ["buy", t("tram_buy_count"), sum.buy || 0],
       ["sell", t("tram_sell_count"), sum.sell || 0],
+      ["buy", t("tram_expand_count"), sum.expand || 0],
       ["ok", t("tram_ok_count"), sum.ok || 0]
     ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
     const table = $("#tram-needs-table");
@@ -1095,28 +1096,33 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       table.innerHTML = `<tbody><tr><td class="muted">${esc(t("tram_no_lines"))}</td></tr></tbody>`;
       return;
     }
-    const headers = ["tram_city", "tram_line", "tram_recommendation", "tram_sell_vehicles", "tram_total", "tram_in_depot", "tram_empty_moving", "tram_busiest_stop", "tram_waiting", "tram_capacity", "tram_suggested_vehicle"];
+    const headers = ["tram_city", "tram_line", "tram_recommendation", "tram_action_vehicles", "tram_total", "tram_in_depot", "tram_empty_moving", "tram_busiest_stop", "tram_waiting", "tram_capacity", "tram_suggested_vehicle"];
     table.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${lines.map(l => {
       const rec = l.recommendation;
       const parts = [];
-      if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
+      if (l.recommendation === "expand" && l.expand_vehicles?.length) parts.push(t("tram_expand"));
+      else if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
       if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
       else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
       else if (!parts.length) parts.push(t("tram_ok"));
       if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
-      const sellNames = l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–";
-      const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : t("tram_tram");
-      const adviceClass = l.buy_count > 0 || l.recommendation === "review" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
+      const actionNames = l.vehicle_type === "TRAIN"
+        ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ") : "–")
+        : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–");
+      const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
+      const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
       const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
       const stockCell = l.vehicle_type === "SHIP" && l.stock_capacity > 0
         ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
-        : int(l.waiting);
+        : l.vehicle_type === "TRAIN"
+          ? `${int(l.load)} / ${int(l.capacity)} (${Math.round((l.load_ratio || 0) * 100)} %)`
+          : int(l.waiting);
       const stockTitle = l.vehicle_type === "SHIP" && l.stock_capacity > 0
         ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
         : "";
-      return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${esc(sellNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${int(l.in_depot || 0)}</td><td class="num">${int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+      return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${esc(actionNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${int(l.in_depot || 0)}</td><td class="num">${int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
   }
 
