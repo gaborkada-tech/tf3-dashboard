@@ -849,7 +849,7 @@ def api_vehicle_needs(q: dict) -> dict:
         # values as real capacity differences.
         parts = {t.get("parts") for t in trains}
         line_capacity = line_passenger_capacity.get(int(line_id), 0)
-        if line_capacity > 0 and len(trains) > 0 and len(parts) == 1:
+        if line_capacity > 0 and len(trains) > 0 and len(parts) == 1 and next(iter(parts)):
             per_train_capacity = line_capacity / len(trains)
             if per_train_capacity.is_integer():
                 for train in trains:
