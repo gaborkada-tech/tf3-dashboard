@@ -810,6 +810,19 @@ def api_vehicle_needs(q: dict) -> dict:
                            AND v.carrier='RAIL'
                            AND v.icon_type IN ('TrainSteam','TrainElectric','TrainDiesel')""",
                       (gid, vsid))
+    # Current passenger capacity reported by the line export. This updates immediately
+    # after adding carriages, while per-vehicle capacities can remain stale until boarding starts.
+    line_passenger_capacity = {
+        int(r["line_id"]): int(r["capacity"] or 0)
+        for r in rows("""SELECT lc.line_id, SUM(lc.capacity) AS capacity
+                         FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
+                         WHERE s.game_id=? AND lc.cargo_id IN (%s)
+                           AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                               JOIN snapshot sx USING(snapshot_id)
+                                               WHERE sx.game_id=s.game_id AND x.line_id=lc.line_id)
+                         GROUP BY lc.line_id""" % ",".join("?" for _ in passenger_ids),
+                      (gid, *sorted(passenger_ids)))
+    } if passenger_ids else {}
     passenger_train_by_line: dict[int, list] = {}
     for train in train_rows:
         try:
@@ -850,6 +863,14 @@ def api_vehicle_needs(q: dict) -> dict:
                 peak_ratio, peak_load, peak_capacity = ratio, load, capacity
             if capacity > 0 and load >= capacity:
                 full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
+        # The line export reflects added carriages before the vehicle export refreshes
+        # each train's own capacity. While line capacity exceeds the sum of per-train
+        # capacities, treat the expansion as completed and suppress stale full-train advice.
+        trains_capacity = sum(int(t.get("passenger_capacity") or 0) for t in trains)
+        line_capacity = line_passenger_capacity.get(int(line_id), 0)
+        expansion_seen_on_line = line_capacity > trains_capacity
+        if expansion_seen_on_line:
+            full_trains = []
         recommendation = "expand" if full_trains else "ok"
         summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
         summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
@@ -860,7 +881,7 @@ def api_vehicle_needs(q: dict) -> dict:
             "tram_count": len(trains), "empty_moving": 0, "in_depot": 0,
             "sell_vehicles": [], "expand_vehicles": full_trains, "buy_count": 0,
             "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
-            "load": peak_load, "load_ratio": peak_ratio,
+            "load": peak_load, "load_ratio": peak_ratio, "line_capacity": line_capacity, "train_capacity": trains_capacity,
             "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
