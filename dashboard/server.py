@@ -803,7 +803,7 @@ def api_vehicle_needs(q: dict) -> dict:
 
     # Passenger trains are expanded by adding one carriage to each full train.
     # Waiting passengers are intentionally ignored; only the train's own load factor matters.
-    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity,
+    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity, v.parts,
                                 v.capacities, vs.load, vs.state
                          FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                          WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
@@ -842,6 +842,19 @@ def api_vehicle_needs(q: dict) -> dict:
         passenger_train_by_line.setdefault(train["line_id"], []).append(train)
 
     for line_id, trains in passenger_train_by_line.items():
+        # The line export updates its aggregate passenger capacity immediately after
+        # carriage changes; per-vehicle capacities can remain stale. When all trains
+        # on a line have the same consist (same parts), distribute the authoritative
+        # line capacity evenly across them. This avoids treating stale per-vehicle
+        # values as real capacity differences.
+        parts = {t.get("parts") for t in trains}
+        line_capacity = line_passenger_capacity.get(int(line_id), 0)
+        if line_capacity > 0 and len(trains) > 0 and len(parts) == 1:
+            per_train_capacity = line_capacity / len(trains)
+            if per_train_capacity.is_integer():
+                for train in trains:
+                    train["passenger_capacity"] = int(per_train_capacity)
+
         # A full train gets one additional carriage. Recommend the actual train(s),
         # not another locomotive or a new train pair.
         full_trains = []
@@ -856,14 +869,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 peak_ratio, peak_load, peak_capacity = ratio, load, capacity
             if capacity > 0 and load >= capacity:
                 full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
-        # The line export reflects added carriages before the vehicle export refreshes
-        # each train's own capacity. While line capacity exceeds the sum of per-train
-        # capacities, treat the expansion as completed and suppress stale full-train advice.
         trains_capacity = sum(int(t.get("passenger_capacity") or 0) for t in trains)
-        line_capacity = line_passenger_capacity.get(int(line_id), 0)
-        expansion_seen_on_line = line_capacity > trains_capacity
-        if expansion_seen_on_line:
-            full_trains = []
         recommendation = "expand" if full_trains else "ok"
         summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
         summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
@@ -879,8 +885,7 @@ def api_vehicle_needs(q: dict) -> dict:
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
                 if full_trains else
-                ("Line capacity has increased; waiting for vehicle capacity data to refresh."
-                 if expansion_seen_on_line else "No passenger train on this line is at 100% occupancy."),
+                "No passenger train on this line is at 100% occupancy.",
         })
 
     # Ships are always included. Cargo-line advice is based on the industry's own output
