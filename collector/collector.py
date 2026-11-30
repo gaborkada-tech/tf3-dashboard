@@ -80,6 +80,30 @@ def g(d: Any, *keys: str, default: Any = None) -> Any:
     return cur
 
 
+def normalize_capacities(value: Any) -> dict[str, int] | None:
+    """Normalize vehicle capacities from either a cargo-id map or the game's cargo-entry list."""
+    result: dict[str, int] = {}
+    if isinstance(value, dict):
+        for cargo_id, amount in value.items():
+            try:
+                result[str(int(cargo_id))] = int(amount or 0)
+            except (TypeError, ValueError):
+                continue
+    elif isinstance(value, list):
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            cargo_id = item.get("cargo_type")
+            amount = item.get("capacity")
+            if cargo_id is None or amount is None:
+                continue
+            try:
+                result[str(int(cargo_id))] = int(amount or 0)
+            except (TypeError, ValueError):
+                continue
+    return result or None
+
+
 def b(v: Any) -> int | None:
     if v is None:
         return None
@@ -526,10 +550,10 @@ class Store:
         for it in as_list(mf.get("items")):
             if not isinstance(it, dict) or it.get("id") is None:
                 continue
-            caps = it.get("capacities")
+            caps = normalize_capacities(it.get("capacities"))
             rows.append((gid, int(it["id"]), it.get("key"), it.get("name"), it.get("carrier"), it.get("category"), it.get("year_from"), it.get("year_to"),
                          it.get("top_speed"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
-                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None,
+                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if caps else None,
                          it.get("load_speed"), it.get("lifespan"), it.get("price"), year, now))
         self.con.execute("DELETE FROM vehicle_model WHERE game_id=?", (gid,))
         self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, power, effort,
@@ -742,7 +766,7 @@ class Store:
             if not isinstance(v, dict) or v.get("id") is None:
                 continue
             vid = v["id"]
-            caps = v.get("capacities")
+            caps = normalize_capacities(v.get("capacities"))
             self.con.execute(
                 """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
