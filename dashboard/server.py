@@ -608,7 +608,7 @@ def api_vehicle_needs(q: dict) -> dict:
     vehicle_sid = one("SELECT MAX(x.snapshot_id) sid FROM vehicle_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
     station_sid = one("SELECT MAX(x.snapshot_id) sid FROM station_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
     if not vehicle_sid or vehicle_sid["sid"] is None:
-        return {"lines": [], "summary": {"buy": 0, "sell": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
+        return {"lines": [], "summary": {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
     vsid = vehicle_sid["sid"]
     ssid = station_sid["sid"] if station_sid and station_sid["sid"] is not None else -1
     # Industry cargo is exported on its own cadence, independently of vehicle snapshots.
@@ -690,7 +690,7 @@ def api_vehicle_needs(q: dict) -> dict:
     names = {r["line_id"]: r["name"] for r in rows(
         "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
     result = []
-    summary = {"buy": 0, "sell": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}
+    summary = {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}
     for (line_id, vehicle_type), v in fleet_by_line.items():
         line_stops = stop_by_line.get(line_id, [])
         # Trams use peak-stop demand; buses only serve the first (city) stop.
@@ -854,6 +854,7 @@ def api_vehicle_needs(q: dict) -> dict:
             "sell_vehicles": [], "expand_vehicles": full_trains, "buy_count": 0,
             "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
             "load": peak_load, "load_ratio": peak_ratio,
+            "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
                 if full_trains else "No passenger train on this line is at 100% occupancy.",
