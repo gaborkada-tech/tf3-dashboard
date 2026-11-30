@@ -791,6 +791,16 @@ def api_vehicle_needs(q: dict) -> dict:
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
         })
+    passenger_line_ids: set[int] = set()
+    if passenger_ids:
+        passenger_line_ids = {int(x["line_id"]) for x in rows("""SELECT lc.line_id
+            FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
+            WHERE s.game_id=? AND lc.cargo_id IN (%s)
+              AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                  JOIN snapshot sx USING(snapshot_id)
+                                  WHERE sx.game_id=s.game_id AND x.line_id=lc.line_id)""" %
+            ",".join("?" for _ in passenger_ids), (gid, *sorted(passenger_ids)))}
+
     # Passenger trains are expanded by adding one carriage to each full train.
     # Waiting passengers are intentionally ignored; only the train's own load factor matters.
     train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity,
@@ -809,10 +819,9 @@ def api_vehicle_needs(q: dict) -> dict:
         if not isinstance(caps, dict):
             caps = {}
         passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
-        # Some exports omit the per-cargo map. In that case, accept the vehicle's
-        # total capacity only when the latest line-capacity snapshot identifies a
-        # passenger service, so freight trains are not mistaken for passenger trains.
-        if passenger_capacity <= 0:
+        # Some exports omit the per-cargo map. Use total vehicle capacity only
+        # when the latest line-capacity snapshot identifies this as a passenger line.
+        if passenger_capacity <= 0 and train["line_id"] in passenger_line_ids:
             passenger_capacity = int(train.get("capacity") or 0)
         if passenger_capacity <= 0:
             continue
@@ -1091,7 +1100,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 "recommendation": recommendation, "suggested_vehicle": preferred_model,
                 "reason": reason, "recommendation_reason": reason_text,
             })
-    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "sell": 1, "ok": 2}[x["recommendation"]],
+    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
     return {"lines": result, "summary": summary, "empty": False}
 
