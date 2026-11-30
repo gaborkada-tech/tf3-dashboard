@@ -839,7 +839,7 @@ def api_vehicle_needs(q: dict) -> dict:
             capacity = int(train.get("passenger_capacity") or 0)
             load = int(train.get("load") or 0)
             ratio = load / capacity if capacity > 0 else 0.0
-            if ratio > peak_ratio:
+            if peak_capacity == 0 or ratio > peak_ratio:
                 peak_ratio, peak_load, peak_capacity = ratio, load, capacity
             if capacity > 0 and load >= capacity:
                 full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
