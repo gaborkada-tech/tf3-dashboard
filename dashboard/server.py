@@ -791,6 +791,65 @@ def api_vehicle_needs(q: dict) -> dict:
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
         })
+    # Passenger trains are expanded by adding one carriage to each full train.
+    # Waiting passengers are intentionally ignored; only the train's own load factor matters.
+    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity,
+                                v.capacities, vs.load, vs.state
+                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                         WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                           AND v.carrier='RAIL'
+                           AND v.icon_type IN ('TrainSteam','TrainElectric','TrainDiesel')""",
+                      (gid, vsid))
+    passenger_train_by_line: dict[int, list] = {}
+    for train in train_rows:
+        try:
+            caps = json.loads(train.get("capacities") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            caps = {}
+        if not isinstance(caps, dict):
+            caps = {}
+        passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
+        # Some exports omit the per-cargo map. In that case, accept the vehicle's
+        # total capacity only when the latest line-capacity snapshot identifies a
+        # passenger service, so freight trains are not mistaken for passenger trains.
+        if passenger_capacity <= 0:
+            passenger_capacity = int(train.get("capacity") or 0)
+        if passenger_capacity <= 0:
+            continue
+        train["passenger_capacity"] = passenger_capacity
+        passenger_train_by_line.setdefault(train["line_id"], []).append(train)
+
+    for line_id, trains in passenger_train_by_line.items():
+        # A full train gets one additional carriage. Recommend the actual train(s),
+        # not another locomotive or a new train pair.
+        full_trains = []
+        peak_load = 0
+        peak_capacity = 0
+        peak_ratio = 0.0
+        for train in trains:
+            capacity = int(train.get("passenger_capacity") or 0)
+            load = int(train.get("load") or 0)
+            ratio = load / capacity if capacity > 0 else 0.0
+            if ratio > peak_ratio:
+                peak_ratio, peak_load, peak_capacity = ratio, load, capacity
+            if capacity > 0 and load >= capacity:
+                full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
+        recommendation = "expand" if full_trains else "ok"
+        summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
+        summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
+        summary["ok"] += int(not full_trains)
+        result.append({
+            "line_id": line_id, "line_name": names.get(line_id) or f"#{line_id}",
+            "town_name": None, "vehicle_type": "TRAIN", "vehicle_count": len(trains),
+            "tram_count": len(trains), "empty_moving": 0, "in_depot": 0,
+            "sell_vehicles": [], "expand_vehicles": full_trains, "buy_count": 0,
+            "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
+            "load": peak_load, "load_ratio": peak_ratio,
+            "recommendation": recommendation, "recommendation_reason":
+                ("Add one carriage to each full train: " + ", ".join(full_trains))
+                if full_trains else "No passenger train on this line is at 100% occupancy.",
+        })
+
     # Ships are always included. Cargo-line advice is based on the industry's own output
     # stock and production/shipping figures, not thrown_away_cargo (which describes failed unloading).
     ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity,
