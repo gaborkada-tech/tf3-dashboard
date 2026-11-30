@@ -878,7 +878,9 @@ def api_vehicle_needs(q: dict) -> dict:
             "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
-                if full_trains else "No passenger train on this line is at 100% occupancy.",
+                if full_trains else
+                ("Line capacity has increased; waiting for vehicle capacity data to refresh."
+                 if expansion_seen_on_line else "No passenger train on this line is at 100% occupancy."),
         })
 
     # Ships are always included. Cargo-line advice is based on the industry's own output
