@@ -80,30 +80,6 @@ def g(d: Any, *keys: str, default: Any = None) -> Any:
     return cur
 
 
-def normalize_capacities(value: Any) -> dict[str, int] | None:
-    """Normalize vehicle capacities from either a cargo-id map or the game's cargo-entry list."""
-    result: dict[str, int] = {}
-    if isinstance(value, dict):
-        for cargo_id, amount in value.items():
-            try:
-                result[str(int(cargo_id))] = int(amount or 0)
-            except (TypeError, ValueError):
-                continue
-    elif isinstance(value, list):
-        for item in value:
-            if not isinstance(item, dict):
-                continue
-            cargo_id = item.get("cargo_type")
-            amount = item.get("capacity")
-            if cargo_id is None or amount is None:
-                continue
-            try:
-                result[str(int(cargo_id))] = int(amount or 0)
-            except (TypeError, ValueError):
-                continue
-    return result or None
-
-
 def b(v: Any) -> int | None:
     if v is None:
         return None
@@ -766,7 +742,7 @@ class Store:
             if not isinstance(v, dict) or v.get("id") is None:
                 continue
             vid = v["id"]
-            caps = normalize_capacities(v.get("capacities"))
+            caps = v.get("capacities")
             self.con.execute(
                 """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
