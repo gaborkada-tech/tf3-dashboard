@@ -829,13 +829,6 @@ def api_vehicle_needs(q: dict) -> dict:
             caps = json.loads(train.get("capacities") or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             caps = {}
-        # Accept both the normalized cargo-id map and the game's original
-        # [{cargo_type, capacity, used, ...}] representation.
-        if isinstance(caps, list):
-            caps = {
-                str(item.get("cargo_type")): item.get("capacity", 0)
-                for item in caps if isinstance(item, dict) and item.get("cargo_type") is not None
-            }
         if not isinstance(caps, dict):
             caps = {}
         passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
