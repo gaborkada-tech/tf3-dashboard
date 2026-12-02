@@ -703,6 +703,7 @@ def api_vehicle_needs(q: dict) -> dict:
         in_depot = int(v.get("in_depot") or 0)
 
         sell_vehicles = []
+        sell_vehicle_ids = []
         buy_count = 0
         if vehicle_type == "TRAM":
             # Keep the existing tram policy unchanged.
@@ -714,8 +715,9 @@ def api_vehicle_needs(q: dict) -> dict:
                                    AND COALESCE(vs.speed_ms,0)>0 AND COALESCE(vs.load,0)=0
                                  ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
                               (gid, vsid, line_id))
-            names_to_sell = [x.get("name") or f"#{x['vehicle_id']}" for x in candidates]
-            sell_vehicles = names_to_sell[reserve_empty:] if len(names_to_sell) > reserve_empty else []
+            sell_candidates = candidates[reserve_empty:] if len(candidates) > reserve_empty else []
+            sell_vehicles = [x.get("name") or f"#{x['vehicle_id']}" for x in sell_candidates]
+            sell_vehicle_ids = [int(x["vehicle_id"]) for x in sell_candidates]
             if sell_vehicles:
                 recommendation = "sell"
             elif largest_capacity is not None and waiting > largest_capacity and int(v.get("empty_count") or 0) == 0:
@@ -765,6 +767,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 if remaining_capacity - candidate_capacity < waiting:
                     continue
                 sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
+                sell_vehicle_ids.append(int(candidate["vehicle_id"]))
                 remaining_capacity -= candidate_capacity
                 remaining_count -= 1
 
@@ -787,7 +790,7 @@ def api_vehicle_needs(q: dict) -> dict:
             "town_name": next((s.get("town_name") for s in line_stops if s.get("town_name")), None),
             "vehicle_type": vehicle_type, "vehicle_count": vehicle_count,
             "tram_count": vehicle_count, "empty_moving": empty_moving,
-            "in_depot": in_depot, "sell_vehicles": sell_vehicles, "buy_count": buy_count,
+            "in_depot": in_depot, "sell_vehicles": sell_vehicles, "sell_vehicle_ids": sell_vehicle_ids, "buy_count": buy_count,
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
         })
