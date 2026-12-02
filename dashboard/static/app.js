@@ -1110,7 +1110,12 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const label = parts.join(" · ");
       const actionNames = l.vehicle_type === "TRAIN"
         ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ") : "–")
-        : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–");
+        : (l.sell_vehicle_ids?.length
+          ? l.sell_vehicle_ids.map((id, i) => {
+              const name = l.sell_vehicles?.[i] || ("#" + id);
+              return `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${int(id)}" title="${esc(t("act_select") + ": " + name)}">${ico("select", "sm")}<span>${esc(name)}</span></button>`;
+            }).join(" ")
+          : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–"));
       const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
       const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
       const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
@@ -1122,8 +1127,10 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const stockTitle = l.vehicle_type === "SHIP" && l.stock_capacity > 0
         ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
         : "";
-      return `<tr><td>${esc(l.town_name || "–")}</td><td>${esc(l.line_name)}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${esc(actionNames)}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+      const manageLine = `<button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${int(l.line_id)}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button>`;
+      return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
+    bindActions(table);
   }
 
   async function renderLines() {
