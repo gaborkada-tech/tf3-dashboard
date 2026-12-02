@@ -1113,7 +1113,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         : (l.sell_vehicle_ids?.length
           ? l.sell_vehicle_ids.map((id, i) => {
               const name = l.sell_vehicles?.[i] || ("#" + id);
-              return `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${int(id)}" title="${esc(t("act_select") + ": " + name)}">${ico("select", "sm")}<span>${esc(name)}</span></button>`;
+              return `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${id}" title="${esc(t("act_select") + ": " + name)}">${ico("select", "sm")}<span>${esc(name)}</span></button>`;
             }).join(" ")
           : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–"));
       const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
