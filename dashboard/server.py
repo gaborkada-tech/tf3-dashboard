@@ -38,6 +38,12 @@ MUSIC_EXT = {".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".w
 
 _local = threading.local()
 DB_PATH: Path = DEFAULT_DB
+# Per-process high-water cache for ship industry stock. Values are (max_stock, last_snapshot_id).
+_ship_stock_max_cache: dict[tuple[int, int, int], tuple[int, int]] = {}
+# Keep a stock-record purchase request stable across small stock fluctuations.
+# Cleared only when an empty, not-yet-proven ship is observed on that line.
+_ship_purchase_pending: set[tuple[int, int, int, int]] = set()
+_ship_stock_max_lock = threading.Lock()
 # folder watched by the mod for dashboard -> game commands (same folder as live.lua); resolved in main()
 CMD_DIR: Path | None = None
 CMD_DIR_FIXED = False          # True when --cmd-dir / config.json / env pins the folder
@@ -484,7 +490,7 @@ def api_alerts(q: dict) -> dict:
         return {"alerts": []}
     sid = snap["snapshot_id"]
     gid = _gid()
-    # thrown_away_cargo: the game reports stock lists (= industries, through industry.stock_list), not lines
+    # thrown_away_cargo: cargo could not be unloaded because the destination stock list had no room; this is not a ship-line signal.
     # town_problem: api.engine.util.town.getTownProblems() flags towns as "Disconnected" with no further detail and the
     # game's own UI never shows it; it is still stored but not displayed (see docs/DETAILS.md)
     # a warehouse throwing cargo away (mod rev 29+ exports warehouses with is_warehouse = 1): no Industries tab link
@@ -593,6 +599,542 @@ def api_lines(q: dict) -> dict:
     cargo_types = rows("SELECT cargo_id, name, key FROM cargo_type WHERE game_id=? ORDER BY cargo_id", (gid,))
     return {"lines": lines, "cargo_types": cargo_types}
 
+
+
+
+def api_vehicle_needs(q: dict) -> dict:
+    """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
+    gid = _gid()
+    vehicle_sid = one("SELECT MAX(x.snapshot_id) sid FROM vehicle_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
+    station_sid = one("SELECT MAX(x.snapshot_id) sid FROM station_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
+    if not vehicle_sid or vehicle_sid["sid"] is None:
+        return {"lines": [], "summary": {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
+    vsid = vehicle_sid["sid"]
+    ssid = station_sid["sid"] if station_sid and station_sid["sid"] is not None else -1
+    # Industry cargo is exported on its own cadence, independently of vehicle snapshots.
+    # Never assume both sections share a snapshot_id: use the latest industry-cargo snapshot
+    # belonging to this game, or a valid ship line can briefly appear as "industry not matched".
+    industry_sid_row = one("""SELECT MAX(x.snapshot_id) sid
+                              FROM industry_cargo x JOIN snapshot s USING(snapshot_id)
+                              WHERE s.game_id=?""", (gid,))
+    industry_sid = industry_sid_row["sid"] if industry_sid_row and industry_sid_row["sid"] is not None else -1
+
+    # Buses are ROAD carriers with the Bus icon; trams have their own carrier.
+    fleet = rows("""WITH fleet_rows AS (
+                         SELECT vs.line_id,
+                                CASE WHEN v.icon_type='Bus' THEN 'BUS' ELSE 'TRAM' END AS vehicle_type,
+                                v.capacity, vs.load, vs.state, vs.speed_ms
+                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                         WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                           AND (v.carrier='TRAM' OR (v.carrier='ROAD' AND v.icon_type='Bus'))
+                     ),
+                     fleet_caps AS (
+                         SELECT *, MAX(capacity) OVER (PARTITION BY line_id, vehicle_type) AS line_largest_capacity
+                         FROM fleet_rows
+                     )
+                     SELECT line_id, vehicle_type,
+                            COUNT(*) AS vehicle_count,
+                            SUM(CASE WHEN COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_count,
+                            SUM(CASE WHEN state='EN_ROUTE' AND COALESCE(speed_ms,0)>0
+                                          AND COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_moving,
+                            SUM(CASE WHEN state='IN_DEPOT' THEN 1 ELSE 0 END) AS in_depot,
+                            MAX(capacity) AS largest_capacity,
+                            SUM(COALESCE(capacity, line_largest_capacity, 0)) AS total_capacity
+                     FROM fleet_caps
+                     GROUP BY line_id, vehicle_type""", (gid, vsid))
+    # A save may use ships only; do not return early just because there are no bus/tram rows.
+    fleet_by_line = {(r["line_id"], r["vehicle_type"]): r for r in fleet}
+
+    # Passenger cargo has the language-neutral key "passengers".
+    passenger_ids = {r["cargo_id"] for r in rows(
+        "SELECT cargo_id FROM cargo_type WHERE game_id=? AND lower(COALESCE(key,''))='passengers'", (gid,))}
+    station_rows = rows("""SELECT st.station_group, st.name, t.name AS town_name, ss.waiting
+                           FROM station st
+                           LEFT JOIN town t ON t.game_id=st.game_id AND t.town_id=st.town_id
+                           LEFT JOIN station_state ss ON ss.station_id=st.station_id AND ss.snapshot_id=?
+                           WHERE st.game_id=? AND st.gone IS NULL AND st.station_group IS NOT NULL""", (ssid, gid))
+    group_demand: dict[int, dict] = {}
+    for st in station_rows:
+        group = st["station_group"]
+        info = group_demand.setdefault(group, {"waiting": 0, "town_name": st.get("town_name"), "station_name": st.get("name")})
+        try:
+            entries = json.loads(st["waiting"]) if st.get("waiting") else []
+            if isinstance(entries, list):
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        cargo_id = int(item.get("cargo_type"))
+                    except (TypeError, ValueError):
+                        continue
+                    if cargo_id in passenger_ids:
+                        info["waiting"] += int(item.get("total") or 0)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+        if not info.get("town_name") and st.get("town_name"):
+            info["town_name"] = st["town_name"]
+
+    stops = rows("""SELECT line_id, stop_index, station_group, name
+                    FROM line_stop WHERE game_id=? AND gone IS NULL
+                    ORDER BY line_id, stop_index""", (gid,))
+    stop_by_line: dict[int, list] = {}
+    for stop in stops:
+        demand = group_demand.get(stop["station_group"], {})
+        stop_by_line.setdefault(stop["line_id"], []).append({
+            "stop_name": stop.get("name") or demand.get("station_name"),
+            "station_group": stop.get("station_group"),
+            "town_name": demand.get("town_name"),
+            "waiting_pax": int(demand.get("waiting") or 0),
+        })
+
+    names = {r["line_id"]: r["name"] for r in rows(
+        "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
+    result = []
+    summary = {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}
+    for (line_id, vehicle_type), v in fleet_by_line.items():
+        line_stops = stop_by_line.get(line_id, [])
+        # Trams use peak-stop demand; buses only serve the first (city) stop.
+        demand_stop = (line_stops[0] if line_stops else {}) if vehicle_type == "BUS" else max(
+            line_stops, key=lambda x: x["waiting_pax"], default={})
+        waiting = int(demand_stop.get("waiting_pax") or 0)
+        largest_capacity = v.get("largest_capacity")
+        vehicle_count = int(v.get("vehicle_count") or 0)
+        empty_moving = int(v.get("empty_moving") or 0)
+        in_depot = int(v.get("in_depot") or 0)
+
+        sell_vehicles = []
+        sell_vehicle_ids = []
+        buy_count = 0
+        if vehicle_type == "TRAM":
+            # Keep the existing tram policy unchanged.
+            reserve_empty = math.ceil(waiting / largest_capacity) if largest_capacity and largest_capacity > 0 else 1
+            candidates = rows("""SELECT vs.line_id, v.vehicle_id, v.name
+                                 FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                 WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='TRAM'
+                                   AND vs.line_id=? AND vs.state='EN_ROUTE'
+                                   AND COALESCE(vs.speed_ms,0)>0 AND COALESCE(vs.load,0)=0
+                                 ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
+                              (gid, vsid, line_id))
+            sell_candidates = candidates[reserve_empty:] if len(candidates) > reserve_empty else []
+            sell_vehicles = [x.get("name") or f"#{x['vehicle_id']}" for x in sell_candidates]
+            sell_vehicle_ids = [int(x["vehicle_id"]) for x in sell_candidates]
+            if sell_vehicles:
+                recommendation = "sell"
+            elif largest_capacity is not None and waiting > largest_capacity and int(v.get("empty_count") or 0) == 0:
+                recommendation = "buy"
+                buy_count = 1
+            else:
+                recommendation = "ok"
+        else:
+            # Bus demand is measured at the first (city) stop. Every assigned bus contributes
+            # its capacity, regardless of whether it is moving, stopped, loaded, empty, or in depot.
+            # Individual vehicle revenue is not exported; a previous non-zero load on this same
+            # line is the available evidence that an empty returning bus has carried passengers.
+            capacity = float(largest_capacity or 0)
+            # Bus capacity is normalized per vehicle: fleet size multiplied by the
+            # largest bus capacity on the line. Do not rely on per-vehicle capacity
+            # metadata, which may be zero/missing for empty buses in the export.
+            total_capacity = vehicle_count * capacity
+            required_count = math.ceil(waiting / capacity) if capacity > 0 and waiting > 0 else 0
+
+            # Buy only the capacity deficit, rounded up to whole buses of the largest current size.
+            if capacity > 0 and waiting > total_capacity:
+                buy_count = math.ceil((waiting - total_capacity) / capacity)
+
+            candidates = rows("""SELECT v.vehicle_id, v.name, COALESCE(v.capacity,0) AS capacity
+                                 FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                 WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='ROAD' AND v.icon_type='Bus'
+                                   AND vs.line_id=? AND vs.state='EN_ROUTE'
+                                   AND COALESCE(vs.speed_ms,0)>0 AND COALESCE(vs.load,0)=0
+                                   AND EXISTS (SELECT 1 FROM vehicle_state old
+                                               JOIN snapshot os USING(snapshot_id)
+                                               WHERE os.game_id=v.game_id AND old.vehicle_id=v.vehicle_id
+                                                 AND old.line_id=vs.line_id AND COALESCE(old.load,0)>0)
+                                 ORDER BY COALESCE(v.capacity,0), v.name, v.vehicle_id""", (gid, vsid, line_id))
+
+            # Sell only the eligible empty returners, and never reduce either the remaining
+            # fleet count below ceil(waiting / largest bus capacity) or its capacity below demand.
+            remaining_capacity = total_capacity
+            remaining_count = vehicle_count
+            max_sell = max(0, vehicle_count - required_count)
+            for candidate in candidates:
+                if len(sell_vehicles) >= max_sell:
+                    break
+                # Every bus is counted at the line's largest bus capacity.
+                candidate_capacity = capacity
+                if remaining_count - 1 < required_count:
+                    break
+                if remaining_capacity - candidate_capacity < waiting:
+                    continue
+                sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
+                sell_vehicle_ids.append(int(candidate["vehicle_id"]))
+                remaining_capacity -= candidate_capacity
+                remaining_count -= 1
+
+            if sell_vehicles and buy_count:
+                recommendation = "buy_sell"
+            elif sell_vehicles:
+                recommendation = "sell"
+            elif buy_count:
+                recommendation = "buy"
+            else:
+                recommendation = "ok"
+
+        summary["buy"] += int(buy_count > 0)
+        summary["sell"] += int(bool(sell_vehicles))
+        summary["buy_vehicles"] += buy_count
+        summary["sell_vehicles"] += len(sell_vehicles)
+        summary["ok"] += int(recommendation == "ok")
+        result.append({
+            "line_id": line_id, "line_name": names.get(line_id) or f"#{line_id}",
+            "town_name": next((s.get("town_name") for s in line_stops if s.get("town_name")), None),
+            "vehicle_type": vehicle_type, "vehicle_count": vehicle_count,
+            "tram_count": vehicle_count, "empty_moving": empty_moving,
+            "in_depot": in_depot, "sell_vehicles": sell_vehicles, "sell_vehicle_ids": sell_vehicle_ids, "buy_count": buy_count,
+            "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
+            "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
+        })
+    passenger_line_ids: set[int] = set()
+    if passenger_ids:
+        passenger_line_ids = {int(x["line_id"]) for x in rows("""SELECT lc.line_id
+            FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
+            WHERE s.game_id=? AND lc.cargo_id IN (%s)
+              AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                  JOIN snapshot sx USING(snapshot_id)
+                                  WHERE sx.game_id=s.game_id AND x.line_id=lc.line_id)""" %
+            ",".join("?" for _ in passenger_ids), (gid, *sorted(passenger_ids)))}
+
+    # Passenger trains are expanded by adding one carriage to each full train.
+    # Waiting passengers are intentionally ignored; only the train's own load factor matters.
+    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity, v.parts,
+                                v.capacities, vs.load, vs.state
+                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                         WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                           AND v.carrier='RAIL'
+                           AND v.icon_type IN ('TrainSteam','TrainElectric','TrainDiesel')""",
+                      (gid, vsid))
+    # Current passenger capacity reported by the line export. This updates immediately
+    # after adding carriages, while per-vehicle capacities can remain stale until boarding starts.
+    line_passenger_capacity = {
+        int(r["line_id"]): int(r["capacity"] or 0)
+        for r in rows("""SELECT lc.line_id, SUM(lc.capacity) AS capacity
+                         FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
+                         WHERE s.game_id=? AND lc.cargo_id IN (%s)
+                           AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                               JOIN snapshot sx USING(snapshot_id)
+                                               WHERE sx.game_id=s.game_id AND x.line_id=lc.line_id)
+                         GROUP BY lc.line_id""" % ",".join("?" for _ in passenger_ids),
+                      (gid, *sorted(passenger_ids)))
+    } if passenger_ids else {}
+    passenger_train_by_line: dict[int, list] = {}
+    for train in train_rows:
+        try:
+            caps = json.loads(train.get("capacities") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            caps = {}
+        if not isinstance(caps, dict):
+            caps = {}
+        passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
+        # Some exports omit the per-cargo map. Use total vehicle capacity only
+        # when the latest line-capacity snapshot identifies this as a passenger line.
+        if passenger_capacity <= 0 and train["line_id"] in passenger_line_ids:
+            passenger_capacity = int(train.get("capacity") or 0)
+        if passenger_capacity <= 0:
+            continue
+        train["passenger_capacity"] = passenger_capacity
+        passenger_train_by_line.setdefault(train["line_id"], []).append(train)
+
+    for line_id, trains in passenger_train_by_line.items():
+        # The line export updates its aggregate passenger capacity immediately after
+        # carriage changes; per-vehicle capacities can remain stale. When all trains
+        # on a line have the same consist (same parts), distribute the authoritative
+        # line capacity evenly across them. This avoids treating stale per-vehicle
+        # values as real capacity differences.
+        parts = {t.get("parts") for t in trains}
+        line_capacity = line_passenger_capacity.get(int(line_id), 0)
+        if line_capacity > 0 and len(trains) > 0 and len(parts) == 1 and next(iter(parts)):
+            per_train_capacity = line_capacity / len(trains)
+            if per_train_capacity.is_integer():
+                for train in trains:
+                    train["passenger_capacity"] = int(per_train_capacity)
+
+        # A full train gets one additional carriage. Recommend the actual train(s),
+        # not another locomotive or a new train pair.
+        full_trains = []
+        peak_load = 0
+        peak_capacity = 0
+        peak_ratio = 0.0
+        for train in trains:
+            capacity = int(train.get("passenger_capacity") or 0)
+            load = int(train.get("load") or 0)
+            ratio = load / capacity if capacity > 0 else 0.0
+            if peak_capacity == 0 or ratio > peak_ratio:
+                peak_ratio, peak_load, peak_capacity = ratio, load, capacity
+            if capacity > 0 and load >= capacity:
+                full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
+        trains_capacity = sum(int(t.get("passenger_capacity") or 0) for t in trains)
+        recommendation = "expand" if full_trains else "ok"
+        summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
+        summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
+        summary["ok"] += int(not full_trains)
+        result.append({
+            "line_id": line_id, "line_name": names.get(line_id) or f"#{line_id}",
+            "town_name": None, "vehicle_type": "TRAIN", "vehicle_count": len(trains),
+            "tram_count": len(trains), "empty_moving": 0, "in_depot": 0,
+            "sell_vehicles": [], "expand_vehicles": full_trains, "buy_count": 0,
+            "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
+            "load": peak_load, "load_ratio": peak_ratio, "line_capacity": line_capacity, "train_capacity": trains_capacity,
+            "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
+            "recommendation": recommendation, "recommendation_reason":
+                ("Add one carriage to each full train: " + ", ".join(full_trains))
+                if full_trains else
+                "No passenger train on this line is at 100% occupancy.",
+        })
+
+    # Ships are always included. Cargo-line advice is based on the industry's own output
+    # stock and production/shipping figures, not thrown_away_cargo (which describes failed unloading).
+    ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity,
+                               vs.state, vs.speed_ms, vs.load
+                        FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                        WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                          AND (v.carrier='WATER' OR v.icon_type='Ship')""", (gid, vsid))
+    ship_by_line: dict[int, list] = {}
+    for ship in ship_rows:
+        ship_by_line.setdefault(ship["line_id"], []).append(ship)
+
+    if ship_by_line:
+        line_cargo: dict[int, set[int]] = {}
+        for cap in rows("""SELECT lc.line_id, lc.cargo_id FROM line_capacity lc
+                           JOIN snapshot sx USING(snapshot_id)
+                           WHERE sx.game_id=? AND lc.snapshot_id=(
+                               SELECT MAX(x.snapshot_id) FROM line_capacity x
+                               JOIN snapshot sy USING(snapshot_id)
+                               WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,)):
+            line_cargo.setdefault(cap["line_id"], set()).add(cap["cargo_id"])
+        cargo_keys = {r["cargo_id"]: r["key"] for r in rows(
+            "SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
+
+        # Read only the current industry output snapshot. The previous rolling-history
+        # window and 30-day persistence check were too restrictive for full warehouses.
+        current_industry_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, ic.cargo_id, ic.produced_year,
+                                              ic.shipped_year, ic.stock, ic.capacity
+                                       FROM industry_cargo ic
+                                       JOIN industry i ON i.game_id=? AND i.industry_id=ic.industry_id
+                                       WHERE ic.snapshot_id=? AND ic.direction='out'
+                                         AND i.gone IS NULL AND i.is_warehouse IS NULL""", (gid, industry_sid))
+        industry_current: dict[tuple[int, int], dict] = {}
+        industry_by_stock_list: dict[int, list[tuple[int, int]]] = {}
+        industry_by_name: dict[str, list[tuple[int, int]]] = {}
+        for item in current_industry_rows:
+            key = (item["industry_id"], item["cargo_id"])
+            industry_current[key] = item
+            stock_list = item.get("stock_list")
+            if stock_list is not None:
+                industry_by_stock_list.setdefault(int(stock_list), []).append(key)
+            name_key = (item.get("name") or "").strip().casefold()
+            if name_key:
+                industry_by_name.setdefault(name_key, []).append(key)
+
+        # The station catchment is the authoritative link between a loading stop
+        # and an industry. Names are not reliable: the stop can be named after a
+        # nearby dock/town while the industry has a different name.
+        catch_by_group: dict[int, set[int]] = {}
+        for station in rows("SELECT station_group, catch FROM station WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL", (gid,)):
+            try:
+                catch = json.loads(station.get("catch") or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(catch, list):
+                continue
+            group = int(station["station_group"])
+            for entry in catch:
+                if not isinstance(entry, dict) or entry.get("kind") == "warehouse":
+                    continue
+                stock_list = entry.get("stock_list")
+                if stock_list is not None:
+                    catch_by_group.setdefault(group, set()).add(int(stock_list))
+
+        # Cache the all-time high per industry/output-cargo pair for this API request.
+        # This is a targeted MAX query, not a join across the latest 16 snapshots.
+        max_stock_by_key: dict[tuple[int, int], int] = {}
+        ship_line_names = {r["line_id"]: r["name"] for r in rows(
+            "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
+
+        for line_id, ships in ship_by_line.items():
+            carried = line_cargo.get(line_id, set())
+            has_passengers = any(cargo_keys.get(cid) == "passengers" for cid in carried)
+            has_freight = any(cargo_keys.get(cid) != "passengers" for cid in carried)
+            mixed = has_passengers and has_freight
+
+            # Match the line to the industry by its actual stop name, then require that
+            # the line carries one of that industry's output cargo types.
+            matched_keys: list[tuple[int, int]] = []
+            if has_freight:
+                for stop in stop_by_line.get(line_id, []):
+                    # Prefer the station's exported catchment stock_list -> industry
+                    # stock_list relation; fall back to exact names for older exports
+                    # that do not include catchment metadata.
+                    stock_lists = catch_by_group.get(stop.get("station_group"), set())
+                    stop_matches: list[tuple[int, int]] = []
+                    for stock_list in stock_lists:
+                        stop_matches.extend(industry_by_stock_list.get(stock_list, []))
+                    if not stop_matches:
+                        stop_key = (stop.get("stop_name") or "").strip().casefold()
+                        stop_matches = industry_by_name.get(stop_key, [])
+                    for key in stop_matches:
+                        if key[1] in carried and key not in matched_keys:
+                            matched_keys.append(key)
+
+            measurements = []
+            for key in matched_keys:
+                current = industry_current.get(key)
+                if not current:
+                    continue
+                stock = int(current.get("stock") or 0)
+                stock_capacity = int(current.get("capacity") or 0)
+                if key not in max_stock_by_key:
+                    cache_key = (gid, key[0], key[1])
+                    with _ship_stock_max_lock:
+                        cached = _ship_stock_max_cache.get(cache_key)
+                        if cached is None:
+                            max_row = one("""SELECT MAX(ic.stock) AS max_stock
+                                             FROM industry_cargo ic
+                                             JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
+                                             WHERE s.game_id=? AND ic.snapshot_id<=? AND ic.industry_id=?
+                                               AND ic.cargo_id=? AND ic.direction='out'""",
+                                          (gid, industry_sid, key[0], key[1])) or {}
+                            max_stock = int(max_row["max_stock"] or 0)
+                        else:
+                            max_stock, last_snapshot_id = cached
+                            if industry_sid > last_snapshot_id:
+                                max_row = one("""SELECT MAX(ic.stock) AS max_stock
+                                                 FROM industry_cargo ic
+                                                 JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
+                                                 WHERE s.game_id=? AND ic.snapshot_id>? AND ic.snapshot_id<=?
+                                                   AND ic.industry_id=? AND ic.cargo_id=? AND ic.direction='out'""",
+                                              (gid, last_snapshot_id, industry_sid, key[0], key[1])) or {}
+                                max_stock = max(max_stock, int(max_row["max_stock"] or 0))
+                        max_stock = max(max_stock, stock)
+                        _ship_stock_max_cache[cache_key] = (max_stock, max(industry_sid, cached[1]) if cached else industry_sid)
+                    max_stock_by_key[key] = max_stock
+                max_stock = max_stock_by_key[key]
+                stock_pct = stock / stock_capacity if stock_capacity > 0 else 0
+                measurements.append({
+                    "industry_id": key[0], "cargo_id": key[1], "industry_name": current.get("name"),
+                    "stock": stock, "stock_capacity": stock_capacity, "max_stock": max_stock,
+                    "stock_pct": stock_pct,
+                    "produced_year": float(current.get("produced_year") or 0),
+                    "shipped_year": float(current.get("shipped_year") or 0),
+                    "pressure_active": max_stock > 0 and stock >= max_stock,
+                })
+            pressure = max(measurements, key=lambda x: (x["stock_pct"], x["produced_year"] - x["shipped_year"])) if measurements else None
+
+            # Match the bus logic: a previous load > 0 on this same line proves that
+            # the vehicle has already transported cargo. An empty ship without that
+            # history is the single "new/unproven" ship we allow on the line.
+            unproven_empty_ships = rows("""SELECT v.vehicle_id, v.name
+                                           FROM vehicle v
+                                           JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                           WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
+                                             AND (v.carrier='WATER' OR v.icon_type='Ship')
+                                             AND COALESCE(vs.load,0)=0
+                                             AND NOT EXISTS (
+                                                 SELECT 1
+                                                 FROM vehicle_state old
+                                                 JOIN snapshot os ON os.snapshot_id=old.snapshot_id
+                                                 WHERE os.game_id=v.game_id
+                                                   AND old.vehicle_id=v.vehicle_id
+                                                   AND old.line_id=vs.line_id
+                                                   AND COALESCE(old.load,0)>0
+                                             )
+                                           ORDER BY v.name, v.vehicle_id""", (gid, vsid, line_id))
+            # Latch the purchase request once the industry reaches its all-time
+            # stock record. A temporary dip (for example 300 -> 299) must not
+            # make the recommendation disappear. Clear it only after an empty
+            # ship with no previous cargo-load evidence is present on this line.
+            if pressure:
+                pending_key = (gid, line_id, pressure["industry_id"], pressure["cargo_id"])
+                with _ship_stock_max_lock:
+                    if unproven_empty_ships:
+                        _ship_purchase_pending.discard(pending_key)
+                    elif pressure["pressure_active"]:
+                        _ship_purchase_pending.add(pending_key)
+                    pressure["purchase_pending"] = pending_key in _ship_purchase_pending
+            else:
+                pressure = None
+
+            models: dict[str, list] = {}
+            for ship in ships:
+                model_key = ship.get("model_key") or ship.get("model") or "unknown"
+                models.setdefault(model_key, []).append(ship)
+            preferred_key, preferred_ships = max(models.items(), key=lambda item: len(item[1]))
+            preferred_model = preferred_ships[0].get("model") or preferred_key
+            largest_capacity = max((int(x.get("capacity") or 0) for x in ships), default=0)
+
+            recommendation = "ok"
+            buy_count = 0
+            reason = "passenger" if not has_freight else "unmatched"
+            reason_text = ""
+
+            if mixed:
+                recommendation = "review"
+                reason = "mixed"
+                reason_text = "Passenger and cargo traffic share this line."
+            elif has_freight and pressure:
+                if pressure.get("purchase_pending") and not unproven_empty_ships:
+                    recommendation = "buy"
+                    buy_count = 1
+                    reason = "stock_record_high"
+                    reason_text = (
+                        f'{pressure["industry_name"]}: stock {pressure["stock"]}/'
+                        f'{pressure["stock_capacity"]} reached the all-time high '
+                        f'({pressure["max_stock"]}). Add one ship.'
+                    )
+                elif pressure.get("purchase_pending"):
+                    reason = "new_ship_already_assigned"
+                    reason_text = (
+                        f'{pressure["industry_name"]}: stock is at its all-time high, '
+                        'but one empty ship has not transported cargo yet.'
+                    )
+                else:
+                    reason = "below_record_high"
+                    reason_text = (
+                        f'{pressure["industry_name"]}: stock {pressure["stock"]} is below '
+                        f'the all-time high of {pressure["max_stock"]}.'
+                    )
+            elif has_freight:
+                reason = "unmatched"
+                reason_text = "Could not match this cargo line to an industry's current output stock."
+
+            summary["buy"] += int(buy_count > 0)
+            summary["buy_vehicles"] += buy_count
+            summary["ok"] += int(buy_count == 0)
+            result.append({
+                "line_id": line_id, "line_name": ship_line_names.get(line_id) or f"#{line_id}",
+                "town_name": pressure.get("industry_name") if pressure else None, "vehicle_type": "SHIP",
+                "vehicle_count": len(ships), "tram_count": len(ships),
+                "empty_moving": sum(1 for x in ships if x.get("state") == "EN_ROUTE"
+                                    and (x.get("speed_ms") or 0) > 0 and (x.get("load") or 0) == 0),
+                "in_depot": sum(1 for x in ships if x.get("state") == "IN_DEPOT"),
+                "sell_vehicles": [], "buy_count": buy_count,
+                "stop_name": pressure.get("industry_name") if pressure else
+                             "mixed passenger/cargo" if mixed else "industry not matched" if has_freight else "passenger line",
+                "waiting": 0, "capacity": largest_capacity, "total_capacity": None,
+                "stock": pressure.get("stock") if pressure else None,
+                "stock_capacity": pressure.get("stock_capacity") if pressure else None,
+                "max_stock": pressure.get("max_stock") if pressure else None,
+                "unproven_empty_ships": len(unproven_empty_ships) if has_freight else 0,
+                "stock_pct": pressure.get("stock_pct") if pressure else None,
+                "produced_year": pressure.get("produced_year") if pressure else None,
+                "shipped_year": pressure.get("shipped_year") if pressure else None,
+                "stock_delta": None,
+                "stock_history_days": None,
+                "recommendation": recommendation, "suggested_vehicle": preferred_model,
+                "reason": reason, "recommendation_reason": reason_text,
+            })
+    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "ok": 2}[x["recommendation"]],
+                               (x["town_name"] or "").casefold(), x["line_name"].casefold()))
+    return {"lines": result, "summary": summary, "empty": False}
 
 def api_line_history(q: dict) -> dict:
     lid = int(q["id"][0])
@@ -2304,7 +2846,7 @@ def api_diag(q: dict) -> dict:
 
 
 ROUTES = {
-    "/api/overview": api_overview, "/api/cost": api_cost, "/api/finance": api_finance, "/api/journal": api_journal, "/api/alerts": api_alerts, "/api/lines": api_lines,
+    "/api/overview": api_overview, "/api/vehicle_needs": api_vehicle_needs, "/api/cost": api_cost, "/api/finance": api_finance, "/api/journal": api_journal, "/api/alerts": api_alerts, "/api/lines": api_lines,
     "/api/line_history": api_line_history, "/api/vehicles": api_vehicles, "/api/fleet": api_fleet, "/api/vehicle_history": api_vehicle_history, "/api/towns": api_towns,
     "/api/town_history": api_town_history, "/api/industries": api_industries, "/api/industry_history": api_industry_history, "/api/stations": api_stations,
     "/api/station_history": api_station_history, "/api/depots": api_depots, "/api/map": api_map, "/api/map_cargo": api_map_cargo, "/api/geo": api_geo, "/api/heightmap": api_heightmap, "/api/line_paths": api_line_paths, "/api/distance": api_distance, "/api/travellings": api_travellings, "/api/diag": api_diag, "/api/views": api_views,

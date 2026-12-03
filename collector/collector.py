@@ -526,10 +526,10 @@ class Store:
         for it in as_list(mf.get("items")):
             if not isinstance(it, dict) or it.get("id") is None:
                 continue
-            caps = it.get("capacities")
+            caps = normalize_capacities(it.get("capacities"))
             rows.append((gid, int(it["id"]), it.get("key"), it.get("name"), it.get("carrier"), it.get("category"), it.get("year_from"), it.get("year_to"),
                          it.get("top_speed"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
-                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None,
+                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if caps else None,
                          it.get("load_speed"), it.get("lifespan"), it.get("price"), year, now))
         self.con.execute("DELETE FROM vehicle_model WHERE game_id=?", (gid,))
         self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, power, effort,
