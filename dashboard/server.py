@@ -732,6 +732,15 @@ def api_freight_advisor(q: dict) -> dict:
 
     active = {}
     max_train_capacity = {}
+    # Use the largest complete train consist capacity available in the save, even before a rail line exists.
+    for fleet_row in rows("SELECT capacities FROM vehicle WHERE game_id=? AND carrier='RAIL'", (gid,)):
+        for cid, amount in parse_json(fleet_row.get("capacities")).items():
+            try:
+                cid_i, amount_i = int(cid), int(amount or 0)
+            except (TypeError, ValueError):
+                continue
+            if amount_i > 0:
+                max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
     for lid, line in by_line.items():
         stops = line["stops"]
         if len(stops) != 2 or 0 not in stops or 1 not in stops:
@@ -804,9 +813,10 @@ def api_freight_advisor(q: dict) -> dict:
                     is_dest = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
                     if not is_dest:
                         continue
-                    had_load = one("""SELECT 1 ok FROM vehicle_state
-                                      WHERE vehicle_id=? AND snapshot_id<? AND COALESCE(load,0)>0
-                                      ORDER BY snapshot_id DESC LIMIT 1""", (vid, vehicle_sid))
+                    had_load = one("""SELECT 1 ok FROM vehicle_state vs
+                                      JOIN snapshot s USING(snapshot_id)
+                                      WHERE vs.vehicle_id=? AND s.game_id=? AND vs.snapshot_id<? AND COALESCE(vs.load,0)>0
+                                      ORDER BY vs.snapshot_id DESC LIMIT 1""", (vid, gid, vehicle_sid))
                     if had_load:
                         item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
                                 "line_id": route["line_id"], "line": route["line_name"],
