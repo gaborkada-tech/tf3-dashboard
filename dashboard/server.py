@@ -685,6 +685,7 @@ def api_freight_advisor(q: dict) -> dict:
                         LEFT JOIN cargo_type ct ON ct.game_id=? AND ct.cargo_id=ts.cargo_id
                         WHERE ts.snapshot_id=? AND ts.land_use=0
                         GROUP BY ts.town_id, ts.cargo_id""", (gid, gid, town_sid))
+    town_names = {int(r["town_id"]): r["name"] for r in rows("SELECT town_id, name FROM town WHERE game_id=?", (gid,))}
     town_dest = {}
     for r in town_rows:
         supplied, needed = float(r.get("supplied") or 0), float(r.get("needed") or 0)
@@ -847,7 +848,7 @@ def api_freight_advisor(q: dict) -> dict:
                         item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
                                 "line_id": route["line_id"], "line": route["line_name"],
                                 "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
-                                "destination": dest_key[1] if isinstance(dest_key, tuple) else ind_by_id.get(dest_key, {}).get("name")}
+                                "destination": town_names.get(dest_key[1]) if isinstance(dest_key, tuple) else ind_by_id.get(dest_key, {}).get("name")}
                         sell.append(item)
 
     recommendations = []
@@ -905,6 +906,7 @@ def api_freight_advisor(q: dict) -> dict:
         unique[(r["source_id"], r["destination_kind"], r["destination_id"], r["cargo_id"])] = r
     recommendations = list(unique.values())
     recommendations.sort(key=lambda x: (-x["priority"], -x["quantity"], x["source"], x["destination"]))
+    sell = list({item["vehicle_id"]: item for item in sell}.values())
     return {"recommendations": recommendations, "sell": sell,
             "summary": {"routes": len(recommendations), "sell": len(sell), "sources": len(sources)},
             "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid}}
