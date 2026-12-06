@@ -810,13 +810,13 @@ def api_freight_advisor(q: dict) -> dict:
             for vid, vehicle in route["vehicles"].items():
                 raw = parse_json(vehicle.get("cargo"))
                 try:
-                    current_stop = int(vehicle.get("vehicle_stop") or 1)
+                    current_stop = int(vehicle.get("vehicle_stop") or 0)
                 except (TypeError, ValueError):
                     current_stop = 0
-                next_stop = 3 - current_stop if current_stop in (1, 2) else None
+                next_stop = 1 - current_stop if current_stop in (0, 1) else None
                 if next_stop is None:
                     continue
-                dest_group = stops[next_stop]["group"]
+                dest_group = stops[next_stop + 1]["group"]
                 dest_matches = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
                 if not dest_matches:
                     continue
@@ -878,9 +878,9 @@ def api_freight_advisor(q: dict) -> dict:
                         current = int(v.get("vehicle_stop") or 0)
                     except (TypeError, ValueError):
                         continue
-                    if current not in (1, 2):
+                    if current not in (0, 1):
                         continue
-                    dest_group = stops[current]["group"]
+                    dest_group = stops[current + 1]["group"]
                     is_dest = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
                     if not is_dest:
                         continue
