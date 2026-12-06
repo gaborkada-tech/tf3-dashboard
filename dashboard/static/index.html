@@ -97,6 +97,7 @@
   <button data-tab="vehicles"><i class="ico" data-ico="veh_bus"></i><span data-i18n="tab_vehicles"></span></button>
   <button data-tab="lines"><i class="ico" data-ico="line"></i><span data-i18n="tab_lines"></span></button>
   <button data-tab="vehicle-needs"><i class="ico" data-ico="line"></i><span data-i18n="tab_vehicle_needs"></span></button>
+  <button data-tab="freight"><i class="ico" data-ico="veh_train"></i><span>Teherszállítás</span></button>
   <button data-tab="map"><i class="ico" data-ico="locate"></i><span data-i18n="tab_map"></span></button>
   <button data-tab="towns"><i class="ico" data-ico="town"></i><span data-i18n="tab_towns"></span></button>
   <button data-tab="industries"><i class="ico" data-ico="industry"></i><span data-i18n="tab_industries"></span></button>
@@ -209,6 +210,26 @@
       </div>
       <div class="card tablecard" data-panel="tram-needs-table" data-w="12">
         <table id="tram-needs-table" class="data"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------ freight advisor -->
+  <section id="tab-freight" class="tab">
+    <div class="toolbar">
+      <span class="hint">Közvetlen, két végpontú tehervonati fuvarok. A javaslatok a legutóbbi ipari, városi és járműexport alapján készülnek.</span>
+    </div>
+    <div class="panels" data-layout="freight">
+      <div class="card" data-panel="freight-summary" data-w="12">
+        <div id="freight-summary" class="tram-needs-summary"></div>
+      </div>
+      <div class="card tablecard" data-panel="freight-table" data-w="12">
+        <h2>Fuvarjavaslatok</h2>
+        <table id="freight-table" class="data"></table>
+      </div>
+      <div class="card tablecard" data-panel="freight-sell" data-w="12">
+        <h2>Leszállítás után eladható vonatok</h2>
+        <table id="freight-sell-table" class="data"></table>
       </div>
     </div>
   </section>
