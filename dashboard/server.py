@@ -668,10 +668,12 @@ def api_freight_advisor(q: dict) -> dict:
                         WHERE ic.snapshot_id=? AND ic.direction='in' AND COALESCE(ic.capacity,0)>0""",
                      (gid, industry_sid))
     industry_dest = {}
+    industry_input_pairs = set()
     for r in dest_rows:
         ind = ind_by_id.get(int(r["industry_id"]))
         if not ind or ind.get("is_warehouse"):
             continue
+        industry_input_pairs.add((int(r["industry_id"]), int(r["cargo_id"])))
         cap, stock = int(r.get("capacity") or 0), int(r.get("stock") or 0)
         if cap <= stock:
             continue
@@ -690,8 +692,11 @@ def api_freight_advisor(q: dict) -> dict:
                         GROUP BY ts.town_id, ts.cargo_id""", (gid, gid, town_sid))
     town_names = {int(r["town_id"]): r["name"] for r in rows("SELECT town_id, name FROM town WHERE game_id=?", (gid,))}
     town_dest = {}
+    town_demand_pairs = set()
     for r in town_rows:
         supplied, needed = float(r.get("supplied") or 0), float(r.get("needed") or 0)
+        if needed > 0:
+            town_demand_pairs.add((int(r["town_id"]), int(r["cargo_id"])))
         gap = max(0, math.ceil(needed - supplied))
         if gap <= 0:
             continue
@@ -895,8 +900,8 @@ def api_freight_advisor(q: dict) -> dict:
                             pass
                     delivered = [cid for cid in carried_ids
                                  if cid in route["cargo_ids"] and (src_id, cid) in source_output_pairs
-                                 and ((dest_key[0] == "town" and (dest_key[1], cid) in town_dest)
-                                      if isinstance(dest_key, tuple) else (dest_key, cid) in industry_dest)]
+                                 and ((dest_key[0] == "town" and (dest_key[1], cid) in town_demand_pairs)
+                                      if isinstance(dest_key, tuple) else (dest_key, cid) in industry_input_pairs)]
                     if not delivered:
                         continue
                     item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
