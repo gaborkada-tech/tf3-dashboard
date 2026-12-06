@@ -1133,6 +1133,37 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     bindActions(table);
   }
 
+
+  async function renderFreightAdvisor() {
+    const d = await api("/api/freight_advisor");
+    const recs = d.recommendations || [], sell = d.sell || [], summary = d.summary || {};
+    $("#freight-summary").innerHTML = [
+      ["buy", "Fuvarjavaslat", summary.routes || 0],
+      ["sell", "Eladható vonat", summary.sell || 0],
+      ["ok", "Feladó", summary.sources || 0]
+    ].map(([kind, label, n]) => '<div class="tram-kpi ' + kind + '"><span>' + esc(label) + '</span><strong>' + int(n) + '</strong></div>').join("");
+    const table = $("#freight-table");
+    if (!recs.length) {
+      table.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs olyan szállítási igény, amely elérné a minimális szállítandó mennyiséget, és ne lenne megfelelő aktív fuvarral lefedve.</td></tr></tbody>';
+    } else {
+      table.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Mit</th><th class="num">Mennyit</th><th class="num">Feladó telítettsége</th><th class="num">Vonat</th><th>Megjegyzés</th></tr></thead><tbody>' + recs.map(r => {
+        const source = (r.source_kind === "warehouse" ? "Raktár · " : "") + r.source;
+        const route = r.active_line_id
+          ? '<button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + r.active_line_id + '" title="Meglévő vonal megnyitása">' + esc(r.active_line || "Vonal") + '</button>'
+          : "Új vonal";
+        return '<tr><td>' + esc(source) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
+      }).join("") + '</tbody>';
+      bindActions(table);
+    }
+    const st = $("#freight-sell-table");
+    if (!sell.length) {
+      st.innerHTML = '<tbody><tr><td class="muted">Nincs olyan vonat, amely bizonyítottan szállított árut, majd üresen megérkezett a célállomásra.</td></tr></tbody>';
+    } else {
+      st.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Művelet</th></tr></thead><tbody>' + sell.map(v => '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td>' + esc(v.line || "–") + '</td><td>' + esc(v.source || "–") + '</td><td>' + esc(v.destination || "–") + '</td><td><span class="neg">Eladható</span></td></tr>').join("") + '</tbody>';
+      bindActions(st);
+    }
+  }
+
   async function renderLines() {
     const d = await api("/api/lines", { years: settings.balYears }); const lines = d.lines || []; state.cache.lines = lines;
     state.cache.cargoTypes = d.cargo_types || [];
@@ -3791,7 +3822,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   }
 
   // ------------------------------------------------------------ refresh loop
-  const RENDER = { overview: renderOverview, lines: renderLines, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
+  const RENDER = { overview: renderOverview, lines: renderLines, freight: renderFreightAdvisor, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
   let busy = false, again = false;
   // A pointer button held down = the user is mid-click. Re-rendering now would swap the element under
   // the pointer between mousedown and mouseup and the browser would drop the click (one had to click twice).
