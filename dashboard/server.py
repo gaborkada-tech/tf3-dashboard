@@ -746,6 +746,7 @@ def api_freight_advisor(q: dict) -> dict:
         if float(lc.get("capacity") or 0) > 0:
             line_cargo.setdefault(int(lc["line_id"]), set()).add(int(lc["cargo_id"]))
 
+    # line_stop.stop_index is exported 1-based (Lua ipairs); TransportVehicle.stopIndex is 0-based.
     active = {}
     max_train_capacity = {}
     # Use the largest complete train consist capacity available in the save, even before a rail line exists.
