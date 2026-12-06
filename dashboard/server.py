@@ -793,12 +793,13 @@ def api_freight_advisor(q: dict) -> dict:
                 for town_id in dst_towns:
                     active.setdefault((src_id, ("town", town_id)), []).append(route_info)
 
-    # Count cargo actually on board only when the vehicle is moving toward this destination terminal.
+    # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
     in_transit = {}
+    seen_transit = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
             stops = by_line[route["line_id"]]["stops"]
-            for vehicle in route["vehicles"].values():
+            for vid, vehicle in route["vehicles"].items():
                 raw = parse_json(vehicle.get("cargo"))
                 try:
                     current_stop = int(vehicle.get("vehicle_stop") or 0)
@@ -816,10 +817,45 @@ def api_freight_advisor(q: dict) -> dict:
                         cid_i = int(cid)
                         if cid_i not in route["cargo_ids"]:
                             continue
-                        key = (src_id, dest_key, cid_i)
+                        seen_key = (route["line_id"], vid, dest_key, cid_i)
+                        if seen_key in seen_transit:
+                            continue
+                        seen_transit.add(seen_key)
+                        key = (dest_key, cid_i)
                         in_transit[key] = in_transit.get(key, 0) + max(0, int(amount or 0))
                     except (TypeError, ValueError):
                         pass
+
+    # Reserve destination space for cargo already in transit and for compatible active train capacity.
+    active_capacity_by_pair = {}
+    reserved_capacity_by_dest = {}
+    reserved_routes = set()
+    for (src_id, dest_key), routes in active.items():
+        for route in routes:
+            for cid in route["cargo_ids"]:
+                try:
+                    cid_i = int(cid)
+                except (TypeError, ValueError):
+                    continue
+                capacity = sum(int(parse_json(v.get("capacities")).get(str(cid_i), 0) or 0)
+                               for v in route["vehicles"].values())
+                if capacity <= 0:
+                    continue
+                pair_key = (src_id, dest_key, cid_i)
+                active_capacity_by_pair[pair_key] = active_capacity_by_pair.get(pair_key, 0) + capacity
+                reserve_key = (route["line_id"], dest_key, cid_i)
+                if reserve_key not in reserved_routes:
+                    reserved_routes.add(reserve_key)
+                    key = (dest_key, cid_i)
+                    reserved_capacity_by_dest[key] = reserved_capacity_by_dest.get(key, 0) + capacity
+
+    remaining_dest_room = {}
+    for dest in industry_dest.values():
+        key = (dest["id"], dest["cargo_id"])
+        remaining_dest_room[key] = max(0, int(dest["room"]) - in_transit.get(key, 0) - reserved_capacity_by_dest.get(key, 0))
+    for dest in town_dest.values():
+        key = (("town", dest["id"]), dest["cargo_id"])
+        remaining_dest_room[key] = max(0, int(dest["room"]) - in_transit.get(key, 0) - reserved_capacity_by_dest.get(key, 0))
 
     # Existing delivered trains become explicit sell suggestions only after reaching the destination empty.
     sell = []
@@ -856,7 +892,9 @@ def api_freight_advisor(q: dict) -> dict:
     for src in sources:
         targets_per_source[src["id"]] = sum(1 for d in industry_dest.values() if d["cargo_id"] == src["cargo_id"]) + sum(
             1 for d in town_dest.values() if d["cargo_id"] == src["cargo_id"])
-    for src in sources:
+    remaining_source_stock = {(src["id"], src["cargo_id"]): src["stock"] for src in sources}
+    # Higher source fill wins scarce destination room; within one source, prefer the least-filled destination.
+    for src in sorted(sources, key=lambda x: (-x["fill"], -x["stock"], x["name"])):
         candidates = []
         for d in industry_dest.values():
             if d["cargo_id"] != src["cargo_id"] or d["id"] == src["id"]:
@@ -865,24 +903,26 @@ def api_freight_advisor(q: dict) -> dict:
         for d in town_dest.values():
             if d["cargo_id"] == src["cargo_id"]:
                 candidates.append((d, ("town", d["id"])))
+        candidates.sort(key=lambda item: (
+            (float(item[0]["stock"]) + in_transit.get((item[1], src["cargo_id"]), 0)
+             + reserved_capacity_by_dest.get((item[1], src["cargo_id"]), 0)) / max(1, float(item[0]["capacity"])),
+            item[0]["name"]))
         target_count = max(1, targets_per_source.get(src["id"], 0))
         minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
         for dest, dest_key in candidates:
-            transit = in_transit.get((src["id"], dest_key, src["cargo_id"]), 0)
-            room = max(0, int(dest["room"]) - transit)
+            transit = in_transit.get((dest_key, src["cargo_id"]), 0)
+            room_key = (dest_key, src["cargo_id"])
+            room = remaining_dest_room.get(room_key, 0)
             if room <= 0:
                 continue
-            possible = min(src["stock"], room)
             routes = [route for route in active.get((src["id"], dest_key), []) if src["cargo_id"] in route["cargo_ids"]]
-            # Do not duplicate an existing A-B cargo service unless the available stock exceeds its consist capacity.
-            active_capacity = 0
-            for route in routes:
-                for vehicle in route["vehicles"].values():
-                    caps = parse_json(vehicle.get("capacities"))
-                    active_capacity += int(caps.get(str(src["cargo_id"]), 0) or 0)
-            quantity = max(0, possible - active_capacity) if routes else possible
+            active_capacity = active_capacity_by_pair.get((src["id"], dest_key, src["cargo_id"]), 0)
+            source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0) - active_capacity)
+            quantity = min(source_left, room)
             if quantity < minimum:
                 continue
+            remaining_dest_room[room_key] = max(0, room - quantity)
+            remaining_source_stock[(src["id"], src["cargo_id"])] = max(0, remaining_source_stock[(src["id"], src["cargo_id"])] - quantity)
             train_capacity = max_train_capacity.get(src["cargo_id"], 0)
             if train_capacity <= 0:
                 train_capacity = max(1, quantity)
