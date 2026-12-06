@@ -759,12 +759,12 @@ def api_freight_advisor(q: dict) -> dict:
                 max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
     for lid, line in by_line.items():
         stops = line["stops"]
-        if len(stops) != 2 or 0 not in stops or 1 not in stops:
+        if len(stops) != 2 or 1 not in stops or 2 not in stops:
             continue
-        a, b = stops[0]["group"], stops[1]["group"]
+        a, b = stops[1]["group"], stops[2]["group"]
         if a is None or b is None:
             continue
-        for direction, src_group, dst_group in ((0, a, b), (1, b, a)):
+        for direction, src_group, dst_group in ((1, a, b), (2, b, a)):
             src_ids = group_sources.get(src_group, set())
             dst_ids = group_sources.get(dst_group, set())
             dst_towns = group_towns.get(dst_group, set())
@@ -810,10 +810,10 @@ def api_freight_advisor(q: dict) -> dict:
             for vid, vehicle in route["vehicles"].items():
                 raw = parse_json(vehicle.get("cargo"))
                 try:
-                    current_stop = int(vehicle.get("vehicle_stop") or 0)
+                    current_stop = int(vehicle.get("vehicle_stop") or 1)
                 except (TypeError, ValueError):
                     current_stop = 0
-                next_stop = 1 - current_stop if current_stop in (0, 1) else None
+                next_stop = 3 - current_stop if current_stop in (1, 2) else None
                 if next_stop is None:
                     continue
                 dest_group = stops[next_stop]["group"]
@@ -878,7 +878,7 @@ def api_freight_advisor(q: dict) -> dict:
                         current = int(v.get("vehicle_stop") or 0)
                     except (TypeError, ValueError):
                         continue
-                    if current not in (0, 1):
+                    if current not in (1, 2):
                         continue
                     dest_group = stops[current]["group"]
                     is_dest = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
