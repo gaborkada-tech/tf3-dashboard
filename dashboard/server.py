@@ -804,6 +804,7 @@ def api_freight_advisor(q: dict) -> dict:
 
     # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
     in_transit = {}
+    in_transit_by_route = {}
     seen_transit = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
@@ -830,8 +831,11 @@ def api_freight_advisor(q: dict) -> dict:
                         if seen_key in seen_transit:
                             continue
                         seen_transit.add(seen_key)
+                        quantity_on_board = max(0, int(amount or 0))
                         key = (dest_key, cid_i)
-                        in_transit[key] = in_transit.get(key, 0) + max(0, int(amount or 0))
+                        in_transit[key] = in_transit.get(key, 0) + quantity_on_board
+                        route_key = (route["line_id"], dest_key, cid_i)
+                        in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
                     except (TypeError, ValueError):
                         pass
 
@@ -850,13 +854,14 @@ def api_freight_advisor(q: dict) -> dict:
                                for v in route["vehicles"].values())
                 if capacity <= 0:
                     continue
+                unused_capacity = max(0, capacity - in_transit_by_route.get((route["line_id"], dest_key, cid_i), 0))
                 pair_key = (src_id, dest_key, cid_i)
-                active_capacity_by_pair[pair_key] = active_capacity_by_pair.get(pair_key, 0) + capacity
+                active_capacity_by_pair[pair_key] = active_capacity_by_pair.get(pair_key, 0) + unused_capacity
                 reserve_key = (route["line_id"], dest_key, cid_i)
                 if reserve_key not in reserved_routes:
                     reserved_routes.add(reserve_key)
                     key = (dest_key, cid_i)
-                    reserved_capacity_by_dest[key] = reserved_capacity_by_dest.get(key, 0) + capacity
+                    reserved_capacity_by_dest[key] = reserved_capacity_by_dest.get(key, 0) + unused_capacity
 
     remaining_dest_room = {}
     for dest in industry_dest.values():
