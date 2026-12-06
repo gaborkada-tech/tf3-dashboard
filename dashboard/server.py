@@ -730,6 +730,13 @@ def api_freight_advisor(q: dict) -> dict:
             "name": r.get("stop_name")}
         by_line[int(r["line_id"])]["vehicles"][int(r["vehicle_id"])] = r
 
+    line_cargo_sid = latest_sid("line_capacity")
+    line_cargo_rows = rows("SELECT line_id, cargo_id, capacity FROM line_capacity WHERE snapshot_id=?", (line_cargo_sid,)) if line_cargo_sid >= 0 else []
+    line_cargo = {}
+    for lc in line_cargo_rows:
+        if float(lc.get("capacity") or 0) > 0:
+            line_cargo.setdefault(int(lc["line_id"]), set()).add(int(lc["cargo_id"]))
+
     active = {}
     max_train_capacity = {}
     # Use the largest complete train consist capacity available in the save, even before a rail line exists.
@@ -761,13 +768,29 @@ def api_freight_advisor(q: dict) -> dict:
                         continue
                     if amount_i > 0:
                         max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
+            supported = set(line_cargo.get(lid, set()))
+            if not supported:
+                for vehicle in line["vehicles"].values():
+                    for cid in parse_json(vehicle.get("capacities")).keys():
+                        try:
+                            supported.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+            if not supported:
+                for vehicle in line["vehicles"].values():
+                    for cid in parse_json(vehicle.get("cargo")).keys():
+                        try:
+                            supported.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+            route_info = {"line_id": lid, "line_name": line["name"], "vehicles": line["vehicles"], "cargo_ids": supported}
             for src_id in src_ids:
                 for dst_id in dst_ids:
                     if src_id == dst_id:
                         continue
-                    active.setdefault((src_id, dst_id), []).append({"line_id": lid, "line_name": line["name"], "vehicles": line["vehicles"]})
+                    active.setdefault((src_id, dst_id), []).append(route_info)
                 for town_id in dst_towns:
-                    active.setdefault((src_id, ("town", town_id)), []).append({"line_id": lid, "line_name": line["name"], "vehicles": line["vehicles"]})
+                    active.setdefault((src_id, ("town", town_id)), []).append(route_info)
 
     # Count cargo actually on board only when the vehicle is moving toward this destination terminal.
     in_transit = {}
@@ -789,7 +812,10 @@ def api_freight_advisor(q: dict) -> dict:
                     continue
                 for cid, amount in raw.items():
                     try:
-                        key = (src_id, dest_key, int(cid))
+                        cid_i = int(cid)
+                        if cid_i not in route["cargo_ids"]:
+                            continue
+                        key = (src_id, dest_key, cid_i)
                         in_transit[key] = in_transit.get(key, 0) + max(0, int(amount or 0))
                     except (TypeError, ValueError):
                         pass
@@ -846,7 +872,7 @@ def api_freight_advisor(q: dict) -> dict:
             if room <= 0:
                 continue
             possible = min(src["stock"], room)
-            routes = active.get((src["id"], dest_key), [])
+            routes = [route for route in active.get((src["id"], dest_key), []) if src["cargo_id"] in route["cargo_ids"]]
             # Do not duplicate an existing A-B cargo service unless the available stock exceeds its consist capacity.
             active_capacity = 0
             for route in routes:
