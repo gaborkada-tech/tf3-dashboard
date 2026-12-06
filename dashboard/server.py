@@ -645,8 +645,11 @@ def api_freight_advisor(q: dict) -> dict:
                           WHERE ic.snapshot_id=? AND ic.direction='out' AND COALESCE(ic.capacity,0)>0""",
                        (gid, industry_sid))
     sources = []
+    source_output_pairs = set()
     for r in source_rows:
         ind = ind_by_id.get(int(r["industry_id"]))
+        if ind and (ind.get("is_warehouse") or ind.get("name") not in redirected):
+            source_output_pairs.add((int(ind["industry_id"]), int(r["cargo_id"])))
         if not ind or (not ind.get("is_warehouse") and ind.get("name") in redirected):
             continue
         stock, cap = int(r.get("stock") or 0), int(r.get("capacity") or 0)
@@ -876,16 +879,31 @@ def api_freight_advisor(q: dict) -> dict:
                     is_dest = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
                     if not is_dest:
                         continue
-                    had_load = one("""SELECT 1 ok FROM vehicle_state vs
-                                      JOIN snapshot s USING(snapshot_id)
-                                      WHERE vs.vehicle_id=? AND s.game_id=? AND vs.snapshot_id<? AND COALESCE(vs.load,0)>0
-                                      ORDER BY vs.snapshot_id DESC LIMIT 1""", (vid, gid, vehicle_sid))
-                    if had_load:
-                        item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
-                                "line_id": route["line_id"], "line": route["line_name"],
-                                "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
-                                "destination": town_names.get(dest_key[1]) if isinstance(dest_key, tuple) else ind_by_id.get(dest_key, {}).get("name")}
-                        sell.append(item)
+                    prior_load = one("""SELECT vs.cargo FROM vehicle_state vs
+                                         JOIN snapshot s USING(snapshot_id)
+                                         WHERE vs.vehicle_id=? AND s.game_id=? AND vs.snapshot_id<? AND COALESCE(vs.load,0)>0
+                                         ORDER BY vs.snapshot_id DESC LIMIT 1""", (vid, gid, vehicle_sid))
+                    if not prior_load:
+                        continue
+                    carried = parse_json(prior_load.get("cargo"))
+                    carried_ids = set()
+                    for cid, amount in carried.items():
+                        try:
+                            if int(amount or 0) > 0:
+                                carried_ids.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+                    delivered = [cid for cid in carried_ids
+                                 if cid in route["cargo_ids"] and (src_id, cid) in source_output_pairs
+                                 and ((dest_key[0] == "town" and (dest_key[1], cid) in town_dest)
+                                      if isinstance(dest_key, tuple) else (dest_key, cid) in industry_dest)]
+                    if not delivered:
+                        continue
+                    item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
+                            "line_id": route["line_id"], "line": route["line_name"],
+                            "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
+                            "destination": town_names.get(dest_key[1]) if isinstance(dest_key, tuple) else ind_by_id.get(dest_key, {}).get("name")}
+                    sell.append(item)
 
     recommendations = []
     targets_per_source = {}
