@@ -1089,6 +1089,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       ["buy", t("tram_buy_count"), sum.buy || 0],
       ["sell", t("tram_sell_count"), sum.sell || 0],
       ["buy", t("tram_expand_count"), sum.expand || 0],
+      ["sell", "Kocsicsökkentés", sum.shrink || 0],
       ["ok", t("tram_ok_count"), sum.ok || 0]
     ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
     const table = $("#tram-needs-table");
@@ -1101,6 +1102,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const rec = l.recommendation;
       const parts = [];
       if (l.recommendation === "expand" && l.expand_vehicles?.length) parts.push(t("tram_expand"));
+      else if (l.recommendation === "shrink" && l.shrink_carriages > 0) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
       else if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
       if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
@@ -1109,7 +1111,11 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
       const actionNames = l.vehicle_type === "TRAIN"
-        ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ") : "–")
+        ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ")
+          : l.shrink_vehicles?.length ? l.shrink_vehicles.map(v =>
+              `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${v.vehicle_id}" title="${esc("Remove " + v.remove + " carriages from " + v.name)}">${ico("select", "sm")}<span>${esc(v.name)}: −${int(v.remove)} kocsi</span></button>`
+            ).join(" ")
+          : "–")
         : (l.sell_vehicle_ids?.length
           ? l.sell_vehicle_ids.map((id, i) => {
               const name = l.sell_vehicles?.[i] || ("#" + id);
@@ -1117,7 +1123,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
             }).join(" ")
           : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–"));
       const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
-      const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.sell_vehicles?.length ? "sell" : "ok";
+      const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.recommendation === "shrink" || l.sell_vehicles?.length ? "sell" : "ok";
       const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
       const stockCell = l.vehicle_type === "SHIP" && l.stock_capacity > 0
         ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
