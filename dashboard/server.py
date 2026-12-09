@@ -1269,7 +1269,10 @@ def api_vehicle_needs(q: dict) -> dict:
             for train in trains:
                 parts_text = train.get("parts") or ""
                 parts = [part.strip() for part in parts_text.split(",") if part.strip()]
-                carriage_count = max(0, len(parts) - 1)
+                # Locomotive units use train/*; passenger coaches use waggon/*.
+                # Fall back to "everything after the first part" for older/custom exports.
+                coach_parts = [part for part in parts if part.lstrip("-").startswith("waggon/")]
+                carriage_count = len(coach_parts) if coach_parts else max(0, len(parts) - 1)
                 capacity = int(train.get("passenger_capacity") or 0)
                 load = int(train.get("load") or 0)
                 if carriage_count < 2 or capacity <= 0 or load <= 0:
