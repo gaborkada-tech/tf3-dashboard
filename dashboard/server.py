@@ -1281,7 +1281,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 needed_carriages = math.ceil(load / capacity_per_carriage) if capacity_per_carriage > 0 else carriage_count
                 keep_carriages = min(carriage_count, needed_carriages + 1)
                 removable = max(0, carriage_count - keep_carriages)
-                if removable >= 2:
+                if removable >= 1:
                     shrink_trains.append({
                         "vehicle_id": int(train["vehicle_id"]),
                         "name": train.get("name") or f"#{train['vehicle_id']}",
