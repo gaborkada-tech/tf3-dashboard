@@ -1323,23 +1323,41 @@ def api_vehicle_needs(q: dict) -> dict:
         })
 
 
-    # A passenger network may use separate line IDs for the two directions / paired trains.
-    # Do not recommend removing carriages anywhere while any passenger train still needs
-    # expansion: otherwise the less-loaded partner can be shortened just as the full one
-    # is being lengthened. Expansion always takes priority over all passenger-train shrink.
-    if any(x.get("vehicle_type") == "TRAIN" and x.get("expand_vehicles") for x in result):
-        for train_line in result:
-            if train_line.get("vehicle_type") != "TRAIN" or not train_line.get("shrink_vehicles"):
-                continue
-            train_line["shrink_vehicles"] = []
-            train_line["shrink_carriages"] = 0
-            train_line["recommendation"] = "ok"
-            train_line["recommendation_reason"] = (
-                "Carriage reduction is paused while another passenger train still needs expansion."
-            )
-            summary["ok"] += 1
-        summary["shrink"] = 0
-        summary["shrink_carriages"] = 0
+    # Paired passenger trains run on separate A->B and B->A line IDs. A carriage
+    # reduction is useful only when BOTH directions can lose capacity; never shorten
+    # just the less-loaded train while its partner still needs all its coaches.
+    train_results = {int(x["line_id"]): x for x in result if x.get("vehicle_type") == "TRAIN"}
+    route_pairs: dict[tuple[int, int], list[int]] = {}
+    for line_id in train_results:
+        route_stops = stop_by_line.get(line_id, [])
+        endpoints = [s.get("station_group") for s in route_stops]
+        if len(endpoints) >= 2 and endpoints[0] is not None and endpoints[-1] is not None:
+            pair_key = tuple(sorted((int(endpoints[0]), int(endpoints[-1]))))
+            route_pairs.setdefault(pair_key, []).append(line_id)
+
+    for pair_line_ids in route_pairs.values():
+        # Only treat a route as a paired service when it has exactly two opposite-direction lines.
+        if len(pair_line_ids) != 2:
+            continue
+        paired_lines = [train_results[line_id] for line_id in pair_line_ids]
+        if not all(x.get("shrink_vehicles") for x in paired_lines):
+            for train_line in paired_lines:
+                if not train_line.get("shrink_vehicles"):
+                    continue
+                train_line["shrink_vehicles"] = []
+                train_line["shrink_carriages"] = 0
+                train_line["recommendation"] = "ok"
+                train_line["recommendation_reason"] = (
+                    "Carriage reduction is shown only when both directions of this passenger route can remove carriages."
+                )
+
+    # Recalculate the shrink counters after applying the paired-direction rule.
+    summary["shrink"] = 0
+    summary["shrink_carriages"] = 0
+    for train_line in train_results.values():
+        has_shrink = bool(train_line.get("shrink_vehicles"))
+        summary["shrink"] += int(has_shrink)
+        summary["shrink_carriages"] += int(train_line.get("shrink_carriages") or 0)
 
     # Ships are always included. Cargo-line advice is based on the industry's own output
     # stock and production/shipping figures, not thrown_away_cargo (which describes failed unloading).
