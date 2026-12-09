@@ -1322,6 +1322,25 @@ def api_vehicle_needs(q: dict) -> dict:
                  "No passenger train on this line is at 100% occupancy or has at least two removable spare carriages."),
         })
 
+
+    # A passenger network may use separate line IDs for the two directions / paired trains.
+    # Do not recommend removing carriages anywhere while any passenger train still needs
+    # expansion: otherwise the less-loaded partner can be shortened just as the full one
+    # is being lengthened. Expansion always takes priority over all passenger-train shrink.
+    if any(x.get("vehicle_type") == "TRAIN" and x.get("expand_vehicles") for x in result):
+        for train_line in result:
+            if train_line.get("vehicle_type") != "TRAIN" or not train_line.get("shrink_vehicles"):
+                continue
+            train_line["shrink_vehicles"] = []
+            train_line["shrink_carriages"] = 0
+            train_line["recommendation"] = "ok"
+            train_line["recommendation_reason"] = (
+                "Carriage reduction is paused while another passenger train still needs expansion."
+            )
+            summary["ok"] += 1
+        summary["shrink"] = 0
+        summary["shrink_carriages"] = 0
+
     # Ships are always included. Cargo-line advice is based on the industry's own output
     # stock and production/shipping figures, not thrown_away_cargo (which describes failed unloading).
     ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity,
