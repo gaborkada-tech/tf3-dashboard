@@ -1263,8 +1263,9 @@ def api_vehicle_needs(q: dict) -> dict:
                 peak_ratio, peak_load, peak_capacity = ratio, load, capacity
             if capacity > 0 and load >= capacity:
                 full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
-        # Parts contain the locomotive first, followed by the carriages. Keep one
-        # spare carriage above the minimum required for the currently carried load.
+        # Parts contain the locomotive first, followed by the carriages.
+        # Keep only enough coaches to carry the current load while retaining at
+        # least one free passenger place; a whole spare coach is not required.
         if not full_trains and all_trains_loaded_and_moving:
             for train in trains:
                 parts_text = train.get("parts") or ""
@@ -1278,8 +1279,12 @@ def api_vehicle_needs(q: dict) -> dict:
                 if carriage_count < 2 or capacity <= 0 or load <= 0:
                     continue
                 capacity_per_carriage = capacity / carriage_count
-                needed_carriages = math.ceil(load / capacity_per_carriage) if capacity_per_carriage > 0 else carriage_count
-                keep_carriages = min(carriage_count, needed_carriages + 1)
+                # Strictly more capacity than the current load is required:
+                # if the remaining train would be exactly full, retain one more coach.
+                keep_carriages = min(
+                    carriage_count,
+                    math.floor((load * carriage_count) / capacity) + 1
+                )
                 removable = max(0, carriage_count - keep_carriages)
                 if removable >= 1:
                     shrink_trains.append({
@@ -1309,7 +1314,7 @@ def api_vehicle_needs(q: dict) -> dict:
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
                 if full_trains else
-                (f"Remove {shrink_carriages} carriages in total; keep one spare carriage on each affected train. "
+                (f"Remove {shrink_carriages} carriages in total; retain capacity above the current passenger load. "
                  + ", ".join(f'{x["name"]}: remove {x["remove"]}' for x in shrink_trains))
                 if shrink_trains else
                 ("Carriage reduction is checked only when every train is moving and carrying passengers."
