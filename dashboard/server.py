@@ -1068,7 +1068,7 @@ def api_vehicle_needs(q: dict) -> dict:
     names = {r["line_id"]: r["name"] for r in rows(
         "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
     result = []
-    summary = {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}
+    summary = {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "shrink": 0, "shrink_carriages": 0, "ok": 0}
     for (line_id, vehicle_type), v in fleet_by_line.items():
         line_stops = stop_by_line.get(line_id, [])
         # Trams use peak-stop demand; buses only serve the first (city) stop.
