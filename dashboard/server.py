@@ -1558,7 +1558,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 "recommendation": recommendation, "suggested_vehicle": preferred_model,
                 "reason": reason, "recommendation_reason": reason_text,
             })
-    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "ok": 2}[x["recommendation"]],
+    result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "shrink": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
     return {"lines": result, "summary": summary, "empty": False}
 
