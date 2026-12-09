@@ -1323,46 +1323,22 @@ def api_vehicle_needs(q: dict) -> dict:
         })
 
 
-    # A<->B passenger services use two separate line IDs. Only allow carriage
-    # reduction when both directions of the same route have at least one train
-    # that can be shortened.
-    train_results = {int(x["line_id"]): x for x in result if x.get("vehicle_type") == "TRAIN"}
-    route_pairs: dict[tuple, list[int]] = {}
-    for line_id in train_results:
-        route_stops = stop_by_line.get(line_id, [])
-        if len(route_stops) < 2:
-            continue
-        endpoints = []
-        for stop in (route_stops[0], route_stops[-1]):
-            group = stop.get("station_group")
-            # Fall back to the stop name for older exports without station_group.
-            endpoint = ("group", int(group)) if group is not None else (
-                "name", (stop.get("stop_name") or "").strip().casefold())
-            endpoints.append(endpoint)
-        if endpoints[0] == endpoints[1]:
-            continue
-        pair_key = tuple(sorted(endpoints))
-        route_pairs.setdefault(pair_key, []).append(line_id)
+    # A paired passenger service has two trains on the same line, one for each direction.
+    # Only recommend shortening when every train in that pair can lose a carriage.
+    for train_line in (x for x in result if x.get("vehicle_type") == "TRAIN"):
+        shrink_trains = train_line.get("shrink_vehicles") or []
+        if shrink_trains and len(shrink_trains) != int(train_line.get("vehicle_count") or 0):
+            train_line["shrink_vehicles"] = []
+            train_line["shrink_carriages"] = 0
+            train_line["recommendation"] = "ok"
+            train_line["recommendation_reason"] = (
+                "Carriage reduction is shown only when both trains in this passenger pair can remove carriages."
+            )
 
-    for pair_line_ids in route_pairs.values():
-        if len(pair_line_ids) != 2:
-            continue
-        paired_lines = [train_results[line_id] for line_id in pair_line_ids]
-        if all(x.get("shrink_vehicles") for x in paired_lines):
-            continue
-        for train_line in paired_lines:
-            if train_line.get("shrink_vehicles"):
-                train_line["shrink_vehicles"] = []
-                train_line["shrink_carriages"] = 0
-                train_line["recommendation"] = "ok"
-                train_line["recommendation_reason"] = (
-                    "Carriage reduction is shown only when both directions of this passenger route can remove carriages."
-                )
-
-    # Recalculate shrink counters after applying the paired-route rule.
+    # Recalculate shrink counters after applying the paired-train rule.
     summary["shrink"] = 0
     summary["shrink_carriages"] = 0
-    for train_line in train_results.values():
+    for train_line in (x for x in result if x.get("vehicle_type") == "TRAIN"):
         summary["shrink"] += int(bool(train_line.get("shrink_vehicles")))
         summary["shrink_carriages"] += int(train_line.get("shrink_carriages") or 0)
 
