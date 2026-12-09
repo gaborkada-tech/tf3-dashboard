@@ -1081,6 +1081,95 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     // average yearly balance over the last settings.balYears full financial years (server: avg_balance); "~" = fewer years
     const avgBal = (l) => { if (l.avg_balance == null) return "-"; const n = settings.balYears, k = l.avg_balance_years, part = k < n;
       return `<span class="${l.avg_balance < 0 ? "mneg" : "mpos"}" title="${esc(t("avg_balance_tip", { n }) + (part ? "\n" + t("avg_balance_partial_tip", { k, n }) : ""))}">${part ? "~" : ""}${money(l.avg_balance)}</span>`; };
+
+  async function renderVehicleNeeds() {
+    const d = await api("/api/vehicle_needs");
+    const lines = d.lines || [], sum = d.summary || { buy: 0, sell: 0, expand: 0, ok: 0 };
+    $("#tram-needs-summary").innerHTML = [
+      ["buy", t("tram_buy_count"), sum.buy || 0],
+      ["sell", t("tram_sell_count"), sum.sell || 0],
+      ["buy", t("tram_expand_count"), sum.expand || 0],
+      ["sell", "Kocsicsökkentés", sum.shrink || 0],
+      ["ok", t("tram_ok_count"), sum.ok || 0]
+    ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
+    const table = $("#tram-needs-table");
+    if (!lines.length) {
+      table.innerHTML = `<tbody><tr><td class="muted">${esc(t("tram_no_lines"))}</td></tr></tbody>`;
+      return;
+    }
+    const headers = ["tram_city", "tram_line", "tram_recommendation", "tram_action_vehicles", "tram_total", "tram_in_depot", "tram_empty_moving", "tram_busiest_stop", "tram_waiting", "tram_capacity", "tram_suggested_vehicle"];
+    table.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${lines.map(l => {
+      const rec = l.recommendation;
+      const parts = [];
+      if (l.recommendation === "expand" && l.expand_vehicles?.length) parts.push(t("tram_expand"));
+      else if (l.recommendation === "shrink" && l.shrink_carriages > 0) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
+      else if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
+      if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
+      if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
+      else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
+      else if (!parts.length) parts.push(t("tram_ok"));
+      if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
+      const label = parts.join(" · ");
+      const actionNames = l.vehicle_type === "TRAIN"
+        ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ")
+          : l.shrink_vehicles?.length ? l.shrink_vehicles.map(v =>
+              `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${v.vehicle_id}" title="${esc("Remove " + v.remove + " carriages from " + v.name)}">${ico("select", "sm")}<span>${esc(v.name)}: −${int(v.remove)} kocsi</span></button>`
+            ).join(" ")
+          : "–")
+        : (l.sell_vehicle_ids?.length
+          ? l.sell_vehicle_ids.map((id, i) => {
+              const name = l.sell_vehicles?.[i] || ("#" + id);
+              return `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${id}" title="${esc(t("act_select") + ": " + name)}">${ico("select", "sm")}<span>${esc(name)}</span></button>`;
+            }).join(" ")
+          : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–"));
+      const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
+      const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.recommendation === "shrink" || l.sell_vehicles?.length ? "sell" : "ok";
+      const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
+      const stockCell = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
+        : l.vehicle_type === "TRAIN"
+          ? `${int(l.load)} / ${int(l.capacity)} (${Math.round((l.load_ratio || 0) * 100)} %)`
+          : int(l.waiting);
+      const stockTitle = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
+        : "";
+      const manageLine = `<button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${l.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button>`;
+      return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+    }).join("")}</tbody>`;
+    bindActions(table);
+  }
+
+
+  async function renderFreightAdvisor() {
+    const d = await api("/api/freight_advisor");
+    const recs = d.recommendations || [], sell = d.sell || [], summary = d.summary || {};
+    $("#freight-summary").innerHTML = [
+      ["buy", "Fuvarjavaslat", summary.routes || 0],
+      ["sell", "Eladható vonat", summary.sell || 0],
+      ["ok", "Feladó", summary.sources || 0]
+    ].map(([kind, label, n]) => '<div class="tram-kpi ' + kind + '"><span>' + esc(label) + '</span><strong>' + int(n) + '</strong></div>').join("");
+    const table = $("#freight-table");
+    if (!recs.length) {
+      table.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs olyan szállítási igény, amely elérné a minimális szállítandó mennyiséget, és ne lenne megfelelő aktív fuvarral lefedve.</td></tr></tbody>';
+    } else {
+      table.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Mit</th><th class="num">Mennyit</th><th class="num">Feladó telítettsége</th><th class="num">Vonat</th><th>Megjegyzés</th></tr></thead><tbody>' + recs.map(r => {
+        const source = (r.source_kind === "warehouse" ? "Raktár · " : "") + r.source;
+        const route = r.active_line_id
+          ? '<button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + r.active_line_id + '" title="Meglévő vonal megnyitása">' + esc(r.active_line || "Vonal") + '</button>'
+          : "Új vonal";
+        return '<tr><td>' + esc(source) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
+      }).join("") + '</tbody>';
+      bindActions(table);
+    }
+    const st = $("#freight-sell-table");
+    if (!sell.length) {
+      st.innerHTML = '<tbody><tr><td class="muted">Nincs olyan vonat, amely bizonyítottan szállított árut, majd üresen megérkezett a célállomásra.</td></tr></tbody>';
+    } else {
+      st.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Művelet</th></tr></thead><tbody>' + sell.map(v => '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td>' + esc(v.line || "–") + '</td><td>' + esc(v.source || "–") + '</td><td>' + esc(v.destination || "–") + '</td><td><span class="neg">Eladható</span></td></tr>').join("") + '</tbody>';
+      bindActions(st);
+    }
+  }
+
   async function renderLines() {
     const d = await api("/api/lines", { years: settings.balYears }); const lines = d.lines || []; state.cache.lines = lines;
     state.cache.cargoTypes = d.cargo_types || [];
@@ -3739,7 +3828,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   }
 
   // ------------------------------------------------------------ refresh loop
-  const RENDER = { overview: renderOverview, lines: renderLines, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
+  const RENDER = { overview: renderOverview, lines: renderLines, freight: renderFreightAdvisor, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
   let busy = false, again = false;
   // A pointer button held down = the user is mid-click. Re-rendering now would swap the element under
   // the pointer between mousedown and mouseup and the browser would drop the click (one had to click twice).
