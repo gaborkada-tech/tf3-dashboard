@@ -1185,7 +1185,7 @@ def api_vehicle_needs(q: dict) -> dict:
     # Passenger trains are expanded by adding one carriage to each full train.
     # Waiting passengers are intentionally ignored; only the train's own load factor matters.
     train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity, v.parts,
-                                v.capacities, vs.load, vs.state
+                                v.capacities, vs.load, vs.state, vs.speed_ms
                          FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                          WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
                            AND v.carrier='RAIL'
@@ -1239,6 +1239,12 @@ def api_vehicle_needs(q: dict) -> dict:
         # A full train gets one additional carriage. Recommend the actual train(s),
         # not another locomotive or a new train pair.
         full_trains = []
+        shrink_trains = []
+        shrink_carriages = 0
+        all_trains_loaded_and_moving = bool(trains) and all(
+            t.get("state") == "EN_ROUTE" and float(t.get("speed_ms") or 0) > 0 and int(t.get("load") or 0) > 0
+            for t in trains
+        )
         peak_load = 0
         peak_capacity = 0
         peak_ratio = 0.0
@@ -1250,23 +1256,55 @@ def api_vehicle_needs(q: dict) -> dict:
                 peak_ratio, peak_load, peak_capacity = ratio, load, capacity
             if capacity > 0 and load >= capacity:
                 full_trains.append(train.get("name") or f"#{train['vehicle_id']}")
+        # Parts contain the locomotive first, followed by the carriages. Keep one
+        # spare carriage above the minimum required for the currently carried load.
+        if not full_trains and all_trains_loaded_and_moving:
+            for train in trains:
+                parts_text = train.get("parts") or ""
+                parts = [part.strip() for part in parts_text.split(",") if part.strip()]
+                carriage_count = max(0, len(parts) - 1)
+                capacity = int(train.get("passenger_capacity") or 0)
+                load = int(train.get("load") or 0)
+                if carriage_count < 2 or capacity <= 0 or load <= 0:
+                    continue
+                capacity_per_carriage = capacity / carriage_count
+                needed_carriages = math.ceil(load / capacity_per_carriage) if capacity_per_carriage > 0 else carriage_count
+                keep_carriages = min(carriage_count, needed_carriages + 1)
+                removable = max(0, carriage_count - keep_carriages)
+                if removable >= 2:
+                    shrink_trains.append({
+                        "vehicle_id": int(train["vehicle_id"]),
+                        "name": train.get("name") or f"#{train['vehicle_id']}",
+                        "remove": removable,
+                        "current_carriages": carriage_count,
+                        "keep_carriages": keep_carriages,
+                    })
+                    shrink_carriages += removable
         trains_capacity = sum(int(t.get("passenger_capacity") or 0) for t in trains)
-        recommendation = "expand" if full_trains else "ok"
+        recommendation = "expand" if full_trains else "shrink" if shrink_trains else "ok"
         summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
         summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
-        summary["ok"] += int(not full_trains)
+        summary["shrink"] = summary.get("shrink", 0) + int(bool(shrink_trains))
+        summary["shrink_carriages"] = summary.get("shrink_carriages", 0) + shrink_carriages
+        summary["ok"] += int(not full_trains and not shrink_trains)
         result.append({
             "line_id": line_id, "line_name": names.get(line_id) or f"#{line_id}",
             "town_name": None, "vehicle_type": "TRAIN", "vehicle_count": len(trains),
             "tram_count": len(trains), "empty_moving": 0, "in_depot": 0,
-            "sell_vehicles": [], "expand_vehicles": full_trains, "buy_count": 0,
+            "sell_vehicles": [], "expand_vehicles": full_trains, "shrink_vehicles": shrink_trains,
+            "shrink_carriages": shrink_carriages, "buy_count": 0,
             "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
             "load": peak_load, "load_ratio": peak_ratio, "line_capacity": line_capacity, "train_capacity": trains_capacity,
             "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
             "recommendation": recommendation, "recommendation_reason":
                 ("Add one carriage to each full train: " + ", ".join(full_trains))
                 if full_trains else
-                "No passenger train on this line is at 100% occupancy.",
+                (f"Remove {shrink_carriages} carriages in total; keep one spare carriage on each affected train. "
+                 + ", ".join(f'{x["name"]}: remove {x["remove"]}' for x in shrink_trains))
+                if shrink_trains else
+                ("Carriage reduction is checked only when every train is moving and carrying passengers."
+                 if not all_trains_loaded_and_moving else
+                 "No passenger train on this line is at 100% occupancy or has at least two removable spare carriages."),
         })
 
     # Ships are always included. Cargo-line advice is based on the industry's own output
