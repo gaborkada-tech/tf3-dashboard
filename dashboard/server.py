@@ -1205,7 +1205,10 @@ def api_vehicle_needs(q: dict) -> dict:
                       (gid, *sorted(passenger_ids)))
     } if passenger_ids else {}
     passenger_train_by_line: dict[int, list] = {}
+    passenger_train_count_by_line: dict[int, int] = {}
     for train in train_rows:
+        if train["line_id"] in passenger_line_ids:
+            passenger_train_count_by_line[train["line_id"]] = passenger_train_count_by_line.get(train["line_id"], 0) + 1
         try:
             caps = json.loads(train.get("capacities") or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -1241,9 +1244,13 @@ def api_vehicle_needs(q: dict) -> dict:
         full_trains = []
         shrink_trains = []
         shrink_carriages = 0
-        all_trains_loaded_and_moving = bool(trains) and all(
-            t.get("state") == "EN_ROUTE" and float(t.get("speed_ms") or 0) > 0 and int(t.get("load") or 0) > 0
-            for t in trains
+        all_trains_loaded_and_moving = (
+            bool(trains)
+            and len(trains) == passenger_train_count_by_line.get(line_id, 0)
+            and all(
+                t.get("state") == "EN_ROUTE" and float(t.get("speed_ms") or 0) > 0 and int(t.get("load") or 0) > 0
+                for t in trains
+            )
         )
         peak_load = 0
         peak_capacity = 0
