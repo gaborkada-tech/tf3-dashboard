@@ -829,11 +829,6 @@ def api_freight_advisor(q: dict) -> dict:
                     continue
                 source_group = stops[current_stop + 1]["group"]
                 dest_group = stops[next_stop + 1]["group"]
-                source_candidates = sorted(
-                    sid for sid in group_sources.get(source_group, set())
-                    if (sid, next((int(cid) for cid, amount in raw.items()
-                                   if int(amount or 0) > 0 and int(cid) in route["cargo_ids"]), -1)) in source_output_pairs
-                )
                 if src_id not in group_sources.get(source_group, set()):
                     continue
                 dest_matches = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
