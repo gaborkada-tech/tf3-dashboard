@@ -805,6 +805,7 @@ def api_freight_advisor(q: dict) -> dict:
     # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
     in_transit = {}
     in_transit_by_route = {}
+    in_progress = []
     seen_transit = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
@@ -818,26 +819,51 @@ def api_freight_advisor(q: dict) -> dict:
                 next_stop = 1 - current_stop if current_stop in (0, 1) else None
                 if next_stop is None:
                     continue
+                source_group = stops[current_stop + 1]["group"]
                 dest_group = stops[next_stop + 1]["group"]
+                if src_id not in group_sources.get(source_group, set()):
+                    continue
                 dest_matches = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
                 if not dest_matches:
                     continue
                 for cid, amount in raw.items():
                     try:
                         cid_i = int(cid)
-                        if cid_i not in route["cargo_ids"]:
+                        quantity_on_board = max(0, int(amount or 0))
+                        if cid_i not in route["cargo_ids"] or quantity_on_board <= 0:
                             continue
-                        seen_key = (route["line_id"], vid, dest_key, cid_i)
+                        seen_key = (route["line_id"], vid, src_id, dest_key, cid_i)
                         if seen_key in seen_transit:
                             continue
                         seen_transit.add(seen_key)
-                        quantity_on_board = max(0, int(amount or 0))
                         key = (dest_key, cid_i)
                         in_transit[key] = in_transit.get(key, 0) + quantity_on_board
                         route_key = (route["line_id"], dest_key, cid_i)
                         in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
+                        state = vehicle.get("state") or "UNKNOWN"
+                        speed = float(vehicle.get("speed_ms") or 0)
+                        if state == "EN_ROUTE" and speed > 0:
+                            status = "Úton a célállomás felé"
+                        elif state == "AT_TERMINAL":
+                            status = "Terminálon, rakomány várakozik"
+                        elif state == "IN_DEPOT":
+                            status = "Depóban"
+                        else:
+                            status = f"Állapot: {state}"
+                        destination_name = (town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
+                                            else ind_by_id.get(dest_key, {}).get("name"))
+                        cargo_name = next((x["cargo"] for x in sources if x["cargo_id"] == cid_i), str(cid_i))
+                        in_progress.append({
+                            "vehicle_id": int(vid), "vehicle": vehicle.get("vehicle_name") or f"#{vid}",
+                            "line_id": route["line_id"], "line": route["line_name"],
+                            "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
+                            "destination": destination_name or "Ismeretlen cél",
+                            "cargo": cargo_name, "cargo_id": cid_i, "quantity": quantity_on_board,
+                            "state": state, "speed_ms": speed, "status": status,
+                        })
                     except (TypeError, ValueError):
                         pass
+    in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
     # Reserve destination space for cargo already in transit and for compatible active train capacity.
     active_capacity_by_pair = {}
@@ -917,6 +943,7 @@ def api_freight_advisor(q: dict) -> dict:
                     sell.append(item)
 
     recommendations = []
+    excluded = []
     targets_per_source = {}
     for src in sources:
         targets_per_source[src["id"]] = sum(1 for d in industry_dest.values() if d["cargo_id"] == src["cargo_id"]) + sum(
@@ -942,13 +969,30 @@ def api_freight_advisor(q: dict) -> dict:
             transit = in_transit.get((dest_key, src["cargo_id"]), 0)
             room_key = (dest_key, src["cargo_id"])
             room = remaining_dest_room.get(room_key, 0)
-            if room <= 0:
-                continue
             routes = [route for route in active.get((src["id"], dest_key), []) if src["cargo_id"] in route["cargo_ids"]]
             active_capacity = active_capacity_by_pair.get((src["id"], dest_key, src["cargo_id"]), 0)
             source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0) - active_capacity)
+            if room <= 0:
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": 0, "in_transit": transit,
+                    "active_line": routes[0]["line_name"] if routes else None,
+                    "reason": "A célállomás szabad kapacitását már lefoglalja az úton lévő áru vagy a meglévő fuvarok kapacitása."
+                })
+                continue
             quantity = min(source_left, room)
             if quantity < minimum:
+                if source_left < minimum and active_capacity > 0:
+                    reason_text = "A meglévő, megfelelő árut szállító vonal kapacitása már lefedi a feladó készletét."
+                elif source_left < minimum:
+                    reason_text = f"A feladó szabad készlete ({source_left}) nem éri el a minimális fuvarmennyiséget ({minimum})."
+                else:
+                    reason_text = f"A célállomás szabad kapacitása ({room}) nem éri el a minimális fuvarmennyiséget ({minimum})."
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                    "active_line": routes[0]["line_name"] if routes else None, "reason": reason_text
+                })
                 continue
             remaining_dest_room[room_key] = max(0, room - quantity)
             remaining_source_stock[(src["id"], src["cargo_id"])] = max(0, remaining_source_stock[(src["id"], src["cargo_id"])] - quantity)
@@ -976,8 +1020,8 @@ def api_freight_advisor(q: dict) -> dict:
     recommendations = list(unique.values())
     recommendations.sort(key=lambda x: (-x["priority"], -x["quantity"], x["source"], x["destination"]))
     sell = list({item["vehicle_id"]: item for item in sell}.values())
-    return {"recommendations": recommendations, "sell": sell,
-            "summary": {"routes": len(recommendations), "sell": len(sell), "sources": len(sources)},
+    return {"recommendations": recommendations, "in_progress": in_progress, "excluded": excluded, "sell": sell,
+            "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
             "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid}}
 
 def api_vehicle_needs(q: dict) -> dict:
