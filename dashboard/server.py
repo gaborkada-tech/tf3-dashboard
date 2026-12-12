@@ -809,6 +809,8 @@ def api_freight_advisor(q: dict) -> dict:
                     active.setdefault((src_id, ("town", town_id)), []).append(route_info)
 
     # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
+    cargo_names = {int(x["cargo_id"]): x.get("name") or x.get("key") or str(x["cargo_id"])
+                    for x in rows("SELECT cargo_id, name, key FROM cargo_type WHERE game_id=?", (gid,))}
     in_transit = {}
     in_transit_by_route = {}
     in_progress = []
@@ -827,6 +829,11 @@ def api_freight_advisor(q: dict) -> dict:
                     continue
                 source_group = stops[current_stop + 1]["group"]
                 dest_group = stops[next_stop + 1]["group"]
+                source_candidates = sorted(
+                    sid for sid in group_sources.get(source_group, set())
+                    if (sid, next((int(cid) for cid, amount in raw.items()
+                                   if int(amount or 0) > 0 and int(cid) in route["cargo_ids"]), -1)) in source_output_pairs
+                )
                 if src_id not in group_sources.get(source_group, set()):
                     continue
                 dest_matches = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
@@ -838,7 +845,7 @@ def api_freight_advisor(q: dict) -> dict:
                         quantity_on_board = max(0, int(amount or 0))
                         if cid_i not in route["cargo_ids"] or quantity_on_board <= 0:
                             continue
-                        seen_key = (route["line_id"], vid, src_id, dest_key, cid_i)
+                        seen_key = (route["line_id"], vid, dest_key, cid_i)
                         if seen_key in seen_transit:
                             continue
                         seen_transit.add(seen_key)
@@ -858,11 +865,17 @@ def api_freight_advisor(q: dict) -> dict:
                             status = f"Állapot: {state}"
                         destination_name = (town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
                                             else ind_by_id.get(dest_key, {}).get("name"))
-                        cargo_name = next((x["cargo"] for x in sources if x["cargo_id"] == cid_i), str(cid_i))
+                        cargo_name = cargo_names.get(cid_i, str(cid_i))
+                        matching_sources = sorted(
+                            ind_by_id.get(sid, {}).get("name") or f"#{sid}"
+                            for sid in group_sources.get(source_group, set())
+                            if (sid, cid_i) in source_output_pairs
+                        )
+                        source_name = " / ".join(matching_sources) if matching_sources else (ind_by_id.get(src_id, {}).get("name") or f"#{src_id}")
                         in_progress.append({
                             "vehicle_id": int(vid), "vehicle": vehicle.get("vehicle_name") or f"#{vid}",
                             "line_id": route["line_id"], "line": route["line_name"],
-                            "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
+                            "source": source_name,
                             "destination": destination_name or "Ismeretlen cél",
                             "cargo": cargo_name, "cargo_id": cid_i, "quantity": quantity_on_board,
                             "state": state, "speed_ms": speed, "status": status,
