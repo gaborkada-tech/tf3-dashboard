@@ -991,7 +991,19 @@ def api_freight_advisor(q: dict) -> dict:
             transit = in_transit.get((dest_key, src["cargo_id"]), 0)
             room_key = (dest_key, src["cargo_id"])
             room = remaining_dest_room.get(room_key, 0)
-            routes = [route for route in active.get((src["id"], dest_key), []) if src["cargo_id"] in route["cargo_ids"]]
+            # Any train already assigned to this direct A-B line means the route is
+            # being established. Do not recommend another train/line while the first
+            # one is still travelling to the source or waiting for its first load.
+            assigned_routes = active.get((src["id"], dest_key), [])
+            if assigned_routes:
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                    "active_line": assigned_routes[0]["line_name"],
+                    "reason": "Már van jármű a közvetlen A–B tehervonalon; megvárom, amíg megkezdi a szállítást."
+                })
+                continue
+            routes = [route for route in assigned_routes if src["cargo_id"] in route["cargo_ids"]]
             active_capacity = active_capacity_by_pair.get((src["id"], dest_key, src["cargo_id"]), 0)
             source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0) - active_capacity)
             if room <= 0:
