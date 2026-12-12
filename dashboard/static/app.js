@@ -1142,15 +1142,26 @@ const rgbLit = (r, g, b, minY = 0.42) => {
 
   async function renderFreightAdvisor() {
     const d = await api("/api/freight_advisor");
-    const recs = d.recommendations || [], sell = d.sell || [], summary = d.summary || {};
+    const recs = d.recommendations || [], moving = d.in_progress || [], excluded = d.excluded || [], sell = d.sell || [], summary = d.summary || {};
     $("#freight-summary").innerHTML = [
       ["buy", "Fuvarjavaslat", summary.routes || 0],
+      ["ok", "Folyamatban", summary.in_progress || 0],
+      ["warn", "Kizárva", summary.excluded || 0],
       ["sell", "Eladható vonat", summary.sell || 0],
       ["ok", "Feladó", summary.sources || 0]
     ].map(([kind, label, n]) => '<div class="tram-kpi ' + kind + '"><span>' + esc(label) + '</span><strong>' + int(n) + '</strong></div>').join("");
+    const mt = $("#freight-inprogress-table");
+    if (!moving.length) {
+      mt.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs azonosított, rakománnyal közlekedő tehervonat.</td></tr></tbody>';
+    } else {
+      mt.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Áru</th><th class="num">Mennyiség</th><th>Állapot</th></tr></thead><tbody>' + moving.map(v =>
+        '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td><button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + v.line_id + '">' + esc(v.line) + '</button></td><td>' + esc(v.source) + '</td><td>' + esc(v.destination) + '</td><td>' + esc(v.cargo) + '</td><td class="num">' + int(v.quantity) + '</td><td><span class="chip ' + (v.state === "EN_ROUTE" && v.speed_ms > 0 ? "info" : "muted") + '">' + esc(v.status) + '</span></td></tr>'
+      ).join("") + '</tbody>';
+      bindActions(mt);
+    }
     const table = $("#freight-table");
     if (!recs.length) {
-      table.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs olyan szállítási igény, amely elérné a minimális szállítandó mennyiséget, és ne lenne megfelelő aktív fuvarral lefedve.</td></tr></tbody>';
+      table.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs olyan szállítási igény, amely új fuvarjavaslatot indokolna.</td></tr></tbody>';
     } else {
       table.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Mit</th><th class="num">Mennyit</th><th class="num">Feladó telítettsége</th><th class="num">Vonat</th><th>Megjegyzés</th></tr></thead><tbody>' + recs.map(r => {
         const source = (r.source_kind === "warehouse" ? "Raktár · " : "") + r.source;
@@ -1160,6 +1171,14 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         return '<tr><td>' + esc(source) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
       }).join("") + '</tbody>';
       bindActions(table);
+    }
+    const et = $("#freight-excluded-table");
+    if (!excluded.length) {
+      et.innerHTML = '<tbody><tr><td class="muted">Nincs kizárt fuvarjelölt a jelenlegi adatok alapján.</td></tr></tbody>';
+    } else {
+      et.innerHTML = '<thead><tr><th>Feladó</th><th>Célállomás</th><th>Áru</th><th class="num">Feladó készlete</th><th class="num">Cél szabad helye</th><th>Meglévő vonal</th><th>Kizárás oka</th></tr></thead><tbody>' + excluded.map(x =>
+        '<tr><td>' + esc(x.source) + '</td><td>' + esc(x.destination) + '</td><td>' + esc(x.cargo) + '</td><td class="num">' + int(x.source_stock) + '</td><td class="num">' + int(x.destination_room) + '</td><td>' + esc(x.active_line || "–") + '</td><td>' + esc(x.reason) + '</td></tr>'
+      ).join("") + '</tbody>';
     }
     const st = $("#freight-sell-table");
     if (!sell.length) {
