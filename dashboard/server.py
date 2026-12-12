@@ -852,6 +852,8 @@ def api_freight_advisor(q: dict) -> dict:
                         speed = float(vehicle.get("speed_ms") or 0)
                         if state == "EN_ROUTE" and speed > 0:
                             status = "Úton a célállomás felé"
+                        elif state == "EN_ROUTE":
+                            status = "Úton, jelenleg áll"
                         elif state == "AT_TERMINAL":
                             status = "Terminálon, rakomány várakozik"
                         elif state == "IN_DEPOT":
@@ -1005,7 +1007,7 @@ def api_freight_advisor(q: dict) -> dict:
                     "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
                     "source_stock": src["stock"], "destination_room": 0, "in_transit": transit,
                     "active_line": routes[0]["line_name"] if routes else None,
-                    "reason": "A célállomás szabad kapacitását már lefoglalja az úton lévő áru vagy a meglévő fuvarok kapacitása."
+                    "reason": "A célállomás szabad kapacitását már lefoglalja az úton lévő áru, a meglévő vonalak vagy egy előrébb rangsorolt fuvar."
                 })
                 continue
             quantity = min(source_left, room)
