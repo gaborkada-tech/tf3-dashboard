@@ -668,6 +668,7 @@ def api_freight_advisor(q: dict) -> dict:
                         WHERE ic.snapshot_id=? AND ic.direction='in' AND COALESCE(ic.capacity,0)>0""",
                      (gid, industry_sid))
     industry_dest = {}
+    industry_dest_blocked = {}
     industry_input_pairs = set()
     for r in dest_rows:
         ind = ind_by_id.get(int(r["industry_id"]))
@@ -675,12 +676,14 @@ def api_freight_advisor(q: dict) -> dict:
             continue
         industry_input_pairs.add((int(r["industry_id"]), int(r["cargo_id"])))
         cap, stock = int(r.get("capacity") or 0), int(r.get("stock") or 0)
-        if cap <= stock:
-            continue
         key = (int(r["industry_id"]), int(r["cargo_id"]))
-        industry_dest[key] = {"id": key[0], "name": ind.get("name") or f"#{key[0]}", "kind": "industry",
-                              "cargo_id": key[1], "cargo": r.get("cargo") or r.get("cargo_key") or str(key[1]),
-                              "stock": stock, "capacity": cap, "room": cap - stock}
+        dest_info = {"id": key[0], "name": ind.get("name") or f"#{key[0]}", "kind": "industry",
+                     "cargo_id": key[1], "cargo": r.get("cargo") or r.get("cargo_key") or str(key[1]),
+                     "stock": stock, "capacity": cap, "room": max(0, cap - stock)}
+        if cap <= stock:
+            industry_dest_blocked[key] = dest_info
+            continue
+        industry_dest[key] = dest_info
 
     # Town demand uses the same supplied / needed values as the game's town window.
     town_rows = rows("""SELECT ts.town_id, ts.cargo_id, SUM(ts.v1) supplied, SUM(ts.v2) needed,
@@ -692,18 +695,21 @@ def api_freight_advisor(q: dict) -> dict:
                         GROUP BY ts.town_id, ts.cargo_id""", (gid, gid, town_sid))
     town_names = {int(r["town_id"]): r["name"] for r in rows("SELECT town_id, name FROM town WHERE game_id=?", (gid,))}
     town_dest = {}
+    town_dest_blocked = {}
     town_demand_pairs = set()
     for r in town_rows:
         supplied, needed = float(r.get("supplied") or 0), float(r.get("needed") or 0)
         if needed > 0:
             town_demand_pairs.add((int(r["town_id"]), int(r["cargo_id"])))
         gap = max(0, math.ceil(needed - supplied))
-        if gap <= 0:
-            continue
         key = (int(r["town_id"]), int(r["cargo_id"]))
-        town_dest[key] = {"id": key[0], "name": r.get("town_name") or f"Town #{key[0]}", "kind": "town",
-                          "cargo_id": key[1], "cargo": r.get("cargo") or r.get("cargo_key") or str(key[1]),
-                          "stock": supplied, "capacity": needed, "room": gap, "supplied": supplied, "needed": needed}
+        dest_info = {"id": key[0], "name": r.get("town_name") or f"Town #{key[0]}", "kind": "town",
+                     "cargo_id": key[1], "cargo": r.get("cargo") or r.get("cargo_key") or str(key[1]),
+                     "stock": supplied, "capacity": needed, "room": gap, "supplied": supplied, "needed": needed}
+        if gap <= 0:
+            town_dest_blocked[key] = dest_info
+            continue
+        town_dest[key] = dest_info
 
     # The source station catchment links a line's terminal to the actual stock-list entity, not its display name.
     has_catch = "catch" in {r["name"] for r in rows("PRAGMA table_info(station)")}
@@ -963,6 +969,20 @@ def api_freight_advisor(q: dict) -> dict:
             (float(item[0]["stock"]) + in_transit.get((item[1], src["cargo_id"]), 0)
              + reserved_capacity_by_dest.get((item[1], src["cargo_id"]), 0)) / max(1, float(item[0]["capacity"])),
             item[0]["name"]))
+        # Also show destinations that have no receiving room / no remaining town demand.
+        blocked_targets = []
+        blocked_targets.extend((d, d["id"]) for d in industry_dest_blocked.values()
+                               if d["cargo_id"] == src["cargo_id"] and d["id"] != src["id"])
+        blocked_targets.extend((d, ("town", d["id"])) for d in town_dest_blocked.values()
+                               if d["cargo_id"] == src["cargo_id"])
+        for blocked, blocked_key in blocked_targets:
+            excluded.append({
+                "source": src["name"], "destination": blocked["name"], "cargo": src["cargo"],
+                "source_stock": src["stock"], "destination_room": 0, "in_transit": in_transit.get((blocked_key, src["cargo_id"]), 0),
+                "active_line": None,
+                "reason": ("A célipar bemenő raktára megtelt." if blocked["kind"] == "industry"
+                           else "A város aktuális igénye már teljesült.")
+            })
         target_count = max(1, targets_per_source.get(src["id"], 0))
         minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
         for dest, dest_key in candidates:
