@@ -913,24 +913,16 @@ def api_freight_advisor(q: dict) -> dict:
         key = (("town", dest["id"]), dest["cargo_id"])
         remaining_dest_room[key] = max(0, int(dest["room"]) - in_transit.get(key, 0) - reserved_capacity_by_dest.get(key, 0))
 
-    # Existing delivered trains become explicit sell suggestions only after reaching the destination empty.
+    # Suggest selling a train once it is empty and its previous loaded trip carried
+    # cargo compatible with this source/destination route. Do not require a particular
+    # vehicle state or that its current stop is the destination: exports can capture the
+    # train after it has already departed the unloading terminal.
     sell = []
     if vehicle_sid >= 0:
         for (src_id, dest_key), routes in active.items():
             for route in routes:
-                stops = by_line[route["line_id"]]["stops"]
                 for vid, v in route["vehicles"].items():
-                    if v.get("state") != "AT_TERMINAL" or int(v.get("load") or 0) != 0:
-                        continue
-                    try:
-                        current = int(v.get("vehicle_stop") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    if current not in (0, 1):
-                        continue
-                    dest_group = stops[current + 1]["group"]
-                    is_dest = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
-                    if not is_dest:
+                    if int(v.get("load") or 0) != 0:
                         continue
                     prior_load = one("""SELECT vs.cargo FROM vehicle_state vs
                                          JOIN snapshot s USING(snapshot_id)
