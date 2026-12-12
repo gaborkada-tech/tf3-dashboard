@@ -1104,7 +1104,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       freightBuyTable.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs új teherszállítási fuvarjavaslat.</td></tr></tbody>';
     } else {
       freightBuyTable.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Áru</th><th class="num">Mennyiség</th><th class="num">Feladó telítettsége</th><th class="num">Vonatkapacitás</th><th>Indoklás</th></tr></thead><tbody>' + freightRecs.map(r =>
-        '<tr><td>' + esc((r.source_kind === "warehouse" ? "Raktár · " : "") + r.source) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num">' + Number(r.priority || 0).toFixed(1) + ' %</td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason || "") + '</td></tr>'
+        '<tr><td>' + (r.source_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.source_id + '" title="Feladó megtekintése">' + esc((r.source_kind === "warehouse" ? "Raktár · " : "") + r.source) + '</button>' : esc((r.source_kind === "warehouse" ? "Raktár · " : "") + r.source)) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num">' + Number(r.priority || 0).toFixed(1) + ' %</td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason || "") + '</td></tr>'
       ).join("") + '</tbody>';
     }
 
@@ -1194,7 +1194,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         const route = r.active_line_id
           ? '<button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + r.active_line_id + '" title="Meglévő vonal megnyitása">' + esc(r.active_line || "Vonal") + '</button>'
           : "Új vonal";
-        return '<tr><td>' + esc(source) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
+        return '<tr><td>' + (r.source_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.source_id + '" title="Feladó megtekintése">' + esc(source) + '</button>' : esc(source)) + '</td><td>' + esc(r.destination) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
       }).join("") + '</tbody>';
       bindActions(table);
     }
