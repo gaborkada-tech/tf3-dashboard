@@ -713,6 +713,385 @@ def api_freight_advisor(q: dict) -> dict:
 
     # The source station catchment links a line's terminal to the actual stock-list entity, not its display name.
     has_catch = "catch" in {r["name"] for r in rows("PRAGMA table_info(station)")}
+    station_rows = rows(f"""SELECT station_group, town_id, {"catch" if has_catch else "NULL AS catch"}
+                            FROM station WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL""", (gid,))
+    group_sources, group_towns = {}, {}
+    for st in station_rows:
+        group = int(st["station_group"])
+        if st.get("town_id") is not None:
+            group_towns.setdefault(group, set()).add(int(st["town_id"]))
+        for ent in parse_json(st.get("catch")) if isinstance(parse_json(st.get("catch")), list) else []:
+            if not isinstance(ent, dict) or ent.get("stock_list") is None:
+                continue
+            ind = stock_list_to_industry.get(int(ent["stock_list"]))
+            if ind:
+                group_sources.setdefault(group, set()).add(int(ind["industry_id"]))
+
+    # A line is relevant only when it is a direct two-terminal rail line with at least one train assigned.
+    line_rows = rows("""SELECT l.line_id, l.name, ls.stop_index, ls.station_group, ls.name stop_name,
+                               vs.vehicle_id, vs.state, vs.stop_index vehicle_stop, vs.load, vs.cargo,
+                               v.name vehicle_name, v.carrier, v.capacities
+                        FROM line l
+                        JOIN line_stop ls ON ls.game_id=l.game_id AND ls.line_id=l.line_id AND ls.gone IS NULL
+                        JOIN vehicle_state vs ON vs.line_id=l.line_id AND vs.snapshot_id=?
+                        JOIN vehicle v ON v.game_id=l.game_id AND v.vehicle_id=vs.vehicle_id AND v.carrier='RAIL'
+                        WHERE l.game_id=? AND l.gone IS NULL
+                        ORDER BY l.line_id, ls.stop_index""", (vehicle_sid, gid)) if vehicle_sid >= 0 else []
+    by_line = {}
+    for r in line_rows:
+        by_line.setdefault(int(r["line_id"]), {"name": r.get("name"), "stops": {}, "vehicles": {}})
+        by_line[int(r["line_id"])]["stops"][int(r["stop_index"])] = {
+            "group": int(r["station_group"]) if r.get("station_group") is not None else None,
+            "name": r.get("stop_name")}
+        by_line[int(r["line_id"])]["vehicles"][int(r["vehicle_id"])] = r
+
+    line_cargo_sid = latest_sid("line_capacity")
+    line_cargo_rows = rows("SELECT line_id, cargo_id, capacity FROM line_capacity WHERE snapshot_id=?", (line_cargo_sid,)) if line_cargo_sid >= 0 else []
+    line_cargo = {}
+    for lc in line_cargo_rows:
+        if float(lc.get("capacity") or 0) > 0:
+            line_cargo.setdefault(int(lc["line_id"]), set()).add(int(lc["cargo_id"]))
+
+    # line_stop.stop_index is exported 1-based (Lua ipairs); TransportVehicle.stopIndex is 0-based.
+    active = {}
+    max_train_capacity = {}
+    # Use the largest complete train consist capacity available in the save, even before a rail line exists.
+    for fleet_row in rows("SELECT capacities FROM vehicle WHERE game_id=? AND carrier='RAIL'", (gid,)):
+        for cid, amount in parse_json(fleet_row.get("capacities")).items():
+            try:
+                cid_i, amount_i = int(cid), int(amount or 0)
+            except (TypeError, ValueError):
+                continue
+            if amount_i > 0:
+                max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
+    for lid, line in by_line.items():
+        stops = line["stops"]
+        if len(stops) != 2 or 1 not in stops or 2 not in stops:
+            continue
+        a, b = stops[1]["group"], stops[2]["group"]
+        if a is None or b is None:
+            continue
+        for direction, src_group, dst_group in ((1, a, b), (2, b, a)):
+            src_ids = group_sources.get(src_group, set())
+            dst_ids = group_sources.get(dst_group, set())
+            dst_towns = group_towns.get(dst_group, set())
+            for vehicle in line["vehicles"].values():
+                caps = parse_json(vehicle.get("capacities"))
+                for cid, amount in caps.items():
+                    try:
+                        cid_i, amount_i = int(cid), int(amount or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if amount_i > 0:
+                        max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
+            supported = set(line_cargo.get(lid, set()))
+            if not supported:
+                for vehicle in line["vehicles"].values():
+                    for cid in parse_json(vehicle.get("capacities")).keys():
+                        try:
+                            supported.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+            if not supported:
+                for vehicle in line["vehicles"].values():
+                    for cid in parse_json(vehicle.get("cargo")).keys():
+                        try:
+                            supported.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+            route_info = {"line_id": lid, "line_name": line["name"], "vehicles": line["vehicles"], "cargo_ids": supported}
+            for src_id in src_ids:
+                for dst_id in dst_ids:
+                    if src_id == dst_id:
+                        continue
+                    active.setdefault((src_id, dst_id), []).append(route_info)
+                for town_id in dst_towns:
+                    active.setdefault((src_id, ("town", town_id)), []).append(route_info)
+
+    # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
+    cargo_names = {int(x["cargo_id"]): x.get("name") or x.get("key") or str(x["cargo_id"])
+                    for x in rows("SELECT cargo_id, name, key FROM cargo_type WHERE game_id=?", (gid,))}
+    in_transit = {}
+    in_transit_by_route = {}
+    in_progress = []
+    seen_transit = set()
+    for (src_id, dest_key), routes in active.items():
+        for route in routes:
+            stops = by_line[route["line_id"]]["stops"]
+            for vid, vehicle in route["vehicles"].items():
+                raw = parse_json(vehicle.get("cargo"))
+                try:
+                    current_stop = int(vehicle.get("vehicle_stop") or 0)
+                except (TypeError, ValueError):
+                    current_stop = 0
+                next_stop = 1 - current_stop if current_stop in (0, 1) else None
+                if next_stop is None:
+                    continue
+                source_group = stops[current_stop + 1]["group"]
+                dest_group = stops[next_stop + 1]["group"]
+                if src_id not in group_sources.get(source_group, set()):
+                    continue
+                dest_matches = (dest_key[0] == "town" and dest_key[1] in group_towns.get(dest_group, set())) if isinstance(dest_key, tuple) else dest_key in group_sources.get(dest_group, set())
+                if not dest_matches:
+                    continue
+                for cid, amount in raw.items():
+                    try:
+                        cid_i = int(cid)
+                        quantity_on_board = max(0, int(amount or 0))
+                        if cid_i not in route["cargo_ids"] or quantity_on_board <= 0:
+                            continue
+                        seen_key = (route["line_id"], vid, dest_key, cid_i)
+                        if seen_key in seen_transit:
+                            continue
+                        seen_transit.add(seen_key)
+                        key = (dest_key, cid_i)
+                        in_transit[key] = in_transit.get(key, 0) + quantity_on_board
+                        route_key = (route["line_id"], dest_key, cid_i)
+                        in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
+                        state = vehicle.get("state") or "UNKNOWN"
+                        speed = float(vehicle.get("speed_ms") or 0)
+                        if state == "EN_ROUTE" and speed > 0:
+                            status = "Úton a célállomás felé"
+                        elif state == "EN_ROUTE":
+                            status = "Úton, jelenleg áll"
+                        elif state == "AT_TERMINAL":
+                            status = "Terminálon, rakomány várakozik"
+                        elif state == "IN_DEPOT":
+                            status = "Depóban"
+                        else:
+                            status = f"Állapot: {state}"
+                        destination_name = (town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
+                                            else ind_by_id.get(dest_key, {}).get("name"))
+                        cargo_name = cargo_names.get(cid_i, str(cid_i))
+                        matching_sources = sorted(
+                            ind_by_id.get(sid, {}).get("name") or f"#{sid}"
+                            for sid in group_sources.get(source_group, set())
+                            if (sid, cid_i) in source_output_pairs
+                        )
+                        source_name = " / ".join(matching_sources) if matching_sources else (ind_by_id.get(src_id, {}).get("name") or f"#{src_id}")
+                        in_progress.append({
+                            "vehicle_id": int(vid), "vehicle": vehicle.get("vehicle_name") or f"#{vid}",
+                            "line_id": route["line_id"], "line": route["line_name"],
+                            "source": source_name,
+                            "destination": destination_name or "Ismeretlen cél",
+                            "cargo": cargo_name, "cargo_id": cid_i, "quantity": quantity_on_board,
+                            "state": state, "speed_ms": speed, "status": status,
+                        })
+                    except (TypeError, ValueError):
+                        pass
+    in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
+
+    # Reserve destination space for cargo already in transit and for compatible active train capacity.
+    active_capacity_by_pair = {}
+    reserved_capacity_by_dest = {}
+    reserved_routes = set()
+    for (src_id, dest_key), routes in active.items():
+        for route in routes:
+            for cid in route["cargo_ids"]:
+                try:
+                    cid_i = int(cid)
+                except (TypeError, ValueError):
+                    continue
+                capacity = sum(int(parse_json(v.get("capacities")).get(str(cid_i), 0) or 0)
+                               for v in route["vehicles"].values())
+                if capacity <= 0:
+                    continue
+                unused_capacity = max(0, capacity - in_transit_by_route.get((route["line_id"], dest_key, cid_i), 0))
+                pair_key = (src_id, dest_key, cid_i)
+                active_capacity_by_pair[pair_key] = active_capacity_by_pair.get(pair_key, 0) + unused_capacity
+                reserve_key = (route["line_id"], dest_key, cid_i)
+                if reserve_key not in reserved_routes:
+                    reserved_routes.add(reserve_key)
+                    key = (dest_key, cid_i)
+                    reserved_capacity_by_dest[key] = reserved_capacity_by_dest.get(key, 0) + unused_capacity
+
+    remaining_dest_room = {}
+    for dest in industry_dest.values():
+        key = (dest["id"], dest["cargo_id"])
+        remaining_dest_room[key] = max(0, int(dest["room"]) - in_transit.get(key, 0) - reserved_capacity_by_dest.get(key, 0))
+    for dest in town_dest.values():
+        key = (("town", dest["id"]), dest["cargo_id"])
+        remaining_dest_room[key] = max(0, int(dest["room"]) - in_transit.get(key, 0) - reserved_capacity_by_dest.get(key, 0))
+
+    # Suggest selling a train once it is empty and its previous loaded trip carried
+    # cargo compatible with this source/destination route. Do not require a particular
+    # vehicle state or that its current stop is the destination: exports can capture the
+    # train after it has already departed the unloading terminal.
+    sell = []
+    if vehicle_sid >= 0:
+        for (src_id, dest_key), routes in active.items():
+            for route in routes:
+                for vid, v in route["vehicles"].items():
+                    if int(v.get("load") or 0) != 0:
+                        continue
+                    prior_load = one("""SELECT vs.cargo FROM vehicle_state vs
+                                         JOIN snapshot s USING(snapshot_id)
+                                         WHERE vs.vehicle_id=? AND s.game_id=? AND vs.snapshot_id<? AND COALESCE(vs.load,0)>0
+                                         ORDER BY vs.snapshot_id DESC LIMIT 1""", (vid, gid, vehicle_sid))
+                    if not prior_load:
+                        continue
+                    carried = parse_json(prior_load.get("cargo"))
+                    carried_ids = set()
+                    for cid, amount in carried.items():
+                        try:
+                            if int(amount or 0) > 0:
+                                carried_ids.add(int(cid))
+                        except (TypeError, ValueError):
+                            pass
+                    delivered = [cid for cid in carried_ids
+                                 if cid in route["cargo_ids"] and (src_id, cid) in source_output_pairs
+                                 and ((dest_key[0] == "town" and (dest_key[1], cid) in town_demand_pairs)
+                                      if isinstance(dest_key, tuple) else (dest_key, cid) in industry_input_pairs)]
+                    if not delivered:
+                        continue
+                    item = {"vehicle_id": vid, "vehicle": v.get("vehicle_name") or f"#{vid}",
+                            "line_id": route["line_id"], "line": route["line_name"],
+                            "source": ind_by_id.get(src_id, {}).get("name") or f"#{src_id}",
+                            "destination": town_names.get(dest_key[1]) if isinstance(dest_key, tuple) else ind_by_id.get(dest_key, {}).get("name")}
+                    sell.append(item)
+
+    recommendations = []
+    excluded = []
+    targets_per_source = {}
+    for src in sources:
+        targets_per_source[src["id"]] = sum(1 for d in industry_dest.values() if d["cargo_id"] == src["cargo_id"]) + sum(
+            1 for d in town_dest.values() if d["cargo_id"] == src["cargo_id"])
+    remaining_source_stock = {(src["id"], src["cargo_id"]): src["stock"] for src in sources}
+    # Higher source fill wins scarce destination room; within one source, prefer the least-filled destination.
+    for src in sorted(sources, key=lambda x: (-x["fill"], -x["stock"], x["name"])):
+        candidates = []
+        for d in industry_dest.values():
+            if d["cargo_id"] != src["cargo_id"] or d["id"] == src["id"]:
+                continue
+            candidates.append((d, d["id"]))
+        for d in town_dest.values():
+            if d["cargo_id"] == src["cargo_id"]:
+                candidates.append((d, ("town", d["id"])))
+        candidates.sort(key=lambda item: (
+            (float(item[0]["stock"]) + in_transit.get((item[1], src["cargo_id"]), 0)
+             + reserved_capacity_by_dest.get((item[1], src["cargo_id"]), 0)) / max(1, float(item[0]["capacity"])),
+            item[0]["name"]))
+        # Also show destinations that have no receiving room / no remaining town demand.
+        blocked_targets = []
+        blocked_targets.extend((d, d["id"]) for d in industry_dest_blocked.values()
+                               if d["cargo_id"] == src["cargo_id"] and d["id"] != src["id"])
+        blocked_targets.extend((d, ("town", d["id"])) for d in town_dest_blocked.values()
+                               if d["cargo_id"] == src["cargo_id"])
+        for blocked, blocked_key in blocked_targets:
+            excluded.append({
+                "source": src["name"], "destination": blocked["name"], "cargo": src["cargo"],
+                "source_stock": src["stock"], "destination_room": 0, "in_transit": in_transit.get((blocked_key, src["cargo_id"]), 0),
+                "active_line": None,
+                "reason": ("A célipar bemenő raktára megtelt." if blocked["kind"] == "industry"
+                           else "A város aktuális igénye már teljesült.")
+            })
+        target_count = max(1, targets_per_source.get(src["id"], 0))
+        minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
+        for dest, dest_key in candidates:
+            transit = in_transit.get((dest_key, src["cargo_id"]), 0)
+            room_key = (dest_key, src["cargo_id"])
+            room = remaining_dest_room.get(room_key, 0)
+            routes = [route for route in active.get((src["id"], dest_key), []) if src["cargo_id"] in route["cargo_ids"]]
+            active_capacity = active_capacity_by_pair.get((src["id"], dest_key, src["cargo_id"]), 0)
+            source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0) - active_capacity)
+            if room <= 0:
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": 0, "in_transit": transit,
+                    "active_line": routes[0]["line_name"] if routes else None,
+                    "reason": "A célállomás szabad kapacitását már lefoglalja az úton lévő áru, a meglévő vonalak vagy egy előrébb rangsorolt fuvar."
+                })
+                continue
+            quantity = min(source_left, room)
+            if quantity < minimum:
+                if source_left < minimum and active_capacity > 0:
+                    reason_text = "A meglévő, megfelelő árut szállító vonal kapacitása már lefedi a feladó készletét."
+                elif source_left < minimum:
+                    reason_text = f"A feladó szabad készlete ({source_left}) nem éri el a minimális fuvarmennyiséget ({minimum})."
+                else:
+                    reason_text = f"A célállomás szabad kapacitása ({room}) nem éri el a minimális fuvarmennyiséget ({minimum})."
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                    "active_line": routes[0]["line_name"] if routes else None, "reason": reason_text
+                })
+                continue
+            remaining_dest_room[room_key] = max(0, room - quantity)
+            remaining_source_stock[(src["id"], src["cargo_id"])] = max(0, remaining_source_stock[(src["id"], src["cargo_id"])] - quantity)
+            train_capacity = max_train_capacity.get(src["cargo_id"], 0)
+            if train_capacity <= 0:
+                train_capacity = max(1, quantity)
+            train_count = max(1, math.ceil(quantity / train_capacity))
+            recommendations.append({
+                "source": src["name"], "source_id": src["id"], "source_kind": "warehouse" if src["is_warehouse"] else "industry",
+                "source_stock": src["stock"], "source_capacity": src["capacity"], "source_fill": src["fill"],
+                "destination": dest["name"], "destination_id": dest["id"], "destination_kind": dest["kind"],
+                "cargo": src["cargo"], "cargo_id": src["cargo_id"], "quantity": quantity,
+                "destination_stock": dest["stock"], "destination_capacity": dest["capacity"],
+                "in_transit": transit, "minimum": minimum, "priority": round(src["fill"] * 100, 1),
+                "train_capacity": train_capacity, "train_count": train_count,
+                "active_line": routes[0]["line_name"] if routes else None,
+                "active_line_id": routes[0]["line_id"] if routes else None,
+                "reason": "Meglévő A–B fuvar kapacitása kevés" if routes else "Új közvetlen A–B fuvar szükséges"
+            })
+    recommendations.sort(key=lambda x: (-x["priority"], -x["quantity"], x["source"], x["destination"]))
+    # Keep one recommendation per source/destination/cargo; multiple trainsets are represented by train_count.
+    unique = {}
+    for r in recommendations:
+        unique[(r["source_id"], r["destination_kind"], r["destination_id"], r["cargo_id"])] = r
+    recommendations = list(unique.values())
+    recommendations.sort(key=lambda x: (-x["priority"], -x["quantity"], x["source"], x["destination"]))
+    sell = list({item["vehicle_id"]: item for item in sell}.values())
+    return {"recommendations": recommendations, "in_progress": in_progress, "excluded": excluded, "sell": sell,
+            "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
+            "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid}}
+
+def api_vehicle_needs(q: dict) -> dict:
+    """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
+    gid = _gid()
+    vehicle_sid = one("SELECT MAX(x.snapshot_id) sid FROM vehicle_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
+    station_sid = one("SELECT MAX(x.snapshot_id) sid FROM station_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
+    if not vehicle_sid or vehicle_sid["sid"] is None:
+        return {"lines": [], "summary": {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
+    vsid = vehicle_sid["sid"]
+    ssid = station_sid["sid"] if station_sid and station_sid["sid"] is not None else -1
+    # Industry cargo is exported on its own cadence, independently of vehicle snapshots.
+    # Never assume both sections share a snapshot_id: use the latest industry-cargo snapshot
+    # belonging to this game, or a valid ship line can briefly appear as "industry not matched".
+    industry_sid_row = one("""SELECT MAX(x.snapshot_id) sid
+                              FROM industry_cargo x JOIN snapshot s USING(snapshot_id)
+                              WHERE s.game_id=?""", (gid,))
+    industry_sid = industry_sid_row["sid"] if industry_sid_row and industry_sid_row["sid"] is not None else -1
+
+    # Buses are ROAD carriers with the Bus icon; trams have their own carrier.
+    fleet = rows("""WITH fleet_rows AS (
+                         SELECT vs.line_id,
+                                CASE WHEN v.icon_type='Bus' THEN 'BUS' ELSE 'TRAM' END AS vehicle_type,
+                                v.capacity, vs.load, vs.state, vs.speed_ms
+                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                         WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                           AND (v.carrier='TRAM' OR (v.carrier='ROAD' AND v.icon_type='Bus'))
+                     ),
+                     fleet_caps AS (
+                         SELECT *, MAX(capacity) OVER (PARTITION BY line_id, vehicle_type) AS line_largest_capacity
+                         FROM fleet_rows
+                     )
+                     SELECT line_id, vehicle_type,
+                            COUNT(*) AS vehicle_count,
+                            SUM(CASE WHEN COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_count,
+                            SUM(CASE WHEN state='EN_ROUTE' AND COALESCE(speed_ms,0)>0
+                                          AND COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_moving,
+                            SUM(CASE WHEN state='IN_DEPOT' THEN 1 ELSE 0 END) AS in_depot,
+                            MAX(capacity) AS largest_capacity,
+                            SUM(COALESCE(capacity, line_largest_capacity, 0)) AS total_capacity
+                     FROM fleet_caps
+                     GROUP BY line_id, vehicle_type""", (gid, vsid))
+    # A save may use ships only; do not return early just because there are no bus/tram rows.
+    fleet_by_line = {(r["line_id"], r["vehicle_type"]): r for r in fleet}
+
+    # Passenger cargo has the language-neutral key "passengers".
+    passenger_ids = {r["cargo_id"] for r in rows(
+        "SELECT cargo_id FROM cargo_type WHERE game_id=? AND lower(COALESCE(key,''))='passengers'", (gid,))}
     # Passenger demand must be line-specific. station_state.waiting is the total for the
     # whole station, so using it makes every line calling there see the same demand.
     # line_stop.waiting is exported per line and stop; it is refreshed on the slow
