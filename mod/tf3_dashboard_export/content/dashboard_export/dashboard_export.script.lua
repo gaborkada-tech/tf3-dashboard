@@ -1071,8 +1071,8 @@ end
 
 -- Each slow section is split in two: a "begin" that lists the items and fetches the shared maps once, and an
 -- "item" function called for one entity at a time by the time-sliced driver (see slowJob below).
-local function linesBegin(player, cargoNames)
-	return arr(api.engine.system.lineSystem.getLinesForPlayer(player)), { names = cargoNames }
+local function linesBegin(player, cargoNames, passengerId)
+	return arr(api.engine.system.lineSystem.getLinesForPlayer(player)), { names = cargoNames, passenger_id = passengerId }
 end
 
 -- The line detail (rev 30): what only the side panel of the opened line shows, collected for that one line, in ONE
@@ -1164,6 +1164,8 @@ end
 local function lineItem(l, ctx)
 	local sys = api.engine.system
 	local cargoNames = ctx.names
+	local passengerId = ctx.passenger_id
+	local passengerLine = false
 	do
 		local line = comp(l, api.type.ComponentType.LINE)
 		if not line then return nil end
@@ -1210,6 +1212,7 @@ local function lineItem(l, ctx)
 				local ct = dense and (num(k) - 1) or num(k)
 				local used, cap = num(u.used), num(u.capacity)
 				if ct and ((used or 0) > 0 or (cap or 0) > 0) then
+					if passengerId ~= nil and ct == passengerId then passengerLine = true end
 					rec.capacity[#rec.capacity + 1] = { cargo_type = ct, cargo = cargoNames[ct], used = used, capacity = cap }
 				end
 			end
@@ -1263,13 +1266,29 @@ local function lineItem(l, ctx)
 				-- a stop whose station was bulldozed while the line still lists it: the engine utils below walk the
 				-- station's terminals and the transport network and assert on the dead entity. Export the bare stop.
 				if not wholeStop[i] then st.gone = true end
-				if not st.gone then pcall(function()
-					-- terminals of the station group + which ones this stop may use (main = station/terminal above)
-					local alts = {}
-					for _, a in ipairs(arr(s.alternativeTerminals)) do alts[#alts + 1] = { station = num(a.station), terminal = num(a.terminal) } end
-					st.alternatives = alts
-					st.terminals = terminalsOfGroup(s.stationGroup, nil, nil, nil, false)
-				end) end
+				if not st.gone then
+					pcall(function()
+						-- terminals of the station group + which ones this stop may use (main = station/terminal above)
+						local alts = {}
+						for _, a in ipairs(arr(s.alternativeTerminals)) do alts[#alts + 1] = { station = num(a.station), terminal = num(a.terminal) } end
+						st.alternatives = alts
+						st.terminals = terminalsOfGroup(s.stationGroup, nil, nil, nil, false)
+					end)
+					-- Passenger waiting is line-specific. Export it with every slow line cycle, not only
+					-- for the line whose detail panel happens to be open.
+					if passengerLine and passengerId ~= nil then
+						local okWaiting, waiting = pcall(function()
+							local q = api.engine.util.cargo.getCargoQualityDataAtStop(l, i - 1, passengerId)
+							local w = {}
+							local total = num(q.countTotal)
+							if total and total > 0 then
+								w[#w + 1] = { cargo_type = passengerId, total = total, bad = num(q.countBad) or 0 }
+							end
+							return w
+						end)
+						if okWaiting then st.waiting = waiting end
+					end
+				end
 				rec.stop_list[i] = st
 			end
 			mark("stop_config")
@@ -1748,7 +1767,7 @@ end
 -- spent and resumes on the next frame. The result replaces slowCache in one go when the job is complete, so the
 -- snapshot never mixes two cycles (slow_seq semantics unchanged for the collector).
 local SLOW_SECTIONS = {
-	{ name = "lines", begin = function(c) return linesBegin(c.player, c.names) end, item = lineItem },
+	{ name = "lines", begin = function(c) return linesBegin(c.player, c.names, c.passenger_id) end, item = lineItem },
 	{ name = "stations", begin = function(c) return stationsBegin(c.player, c.names) end, item = stationItem },
 	{ name = "towns", begin = function(c) return townsBeginParts(c.names, c.first) end, item = townItem,
 	  label = function(it) return tostring(it[1]) .. "/" .. tostring(it[2]) end },
@@ -1764,6 +1783,10 @@ local slowWriteQueue = {}  -- section names of slowPending still to be written
 local slowFailure = nil    -- error text of the last failed cycle, reported in every fast snapshot until a cycle succeeds
 
 local function slowJobStart(player, names, keys, seqNow)
+	local passengerId = nil
+	for id, key in pairs(keys or {}) do
+		if key == "passengers" then passengerId = id; break end
+	end
 	local slow = { errors = {} }
 	section(slow, "company", collectCompany)
 	slow.cargo_types = {}
@@ -1772,7 +1795,7 @@ local function slowJobStart(player, names, keys, seqNow)
 	-- snapshot was written between two cycles
 	if slowCache and slowCache.collected_seq and seqNow <= slowCache.collected_seq then seqNow = slowCache.collected_seq + 1 end
 	slow.collected_seq = seqNow
-	slowJob = { slow = slow, common = { player = player, names = names, first = slowCache == nil }, sec = 1, items = nil, ctx = nil, i = 0,
+	slowJob = { slow = slow, common = { player = player, names = names, passenger_id = passengerId, first = slowCache == nil }, sec = 1, items = nil, ctx = nil, i = 0,
 		started = os.clock(), steps = 0, worst = {} }
 end
 
