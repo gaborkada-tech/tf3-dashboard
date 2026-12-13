@@ -971,14 +971,16 @@ def api_freight_advisor(q: dict) -> dict:
                 except (TypeError, ValueError):
                     continue
                 next_stop = 1 - current_stop if current_stop in (0, 1) else None
-                if next_stop is None:
-                    continue
-                source_group = stops[current_stop + 1]["group"]
-                next_group = stops[next_stop + 1]["group"]
                 state = vehicle.get("state") or "UNKNOWN"
-                heading_to_source = src_id in group_sources.get(next_group, set())
-                waiting_at_source = (src_id in group_sources.get(source_group, set())
-                                     and state == "AT_TERMINAL")
+                # In depot, the vehicle may already be assigned to this line but
+                # waiting for a free path. Its stop index still identifies the
+                # terminal it is queued for; count that terminal as its load source.
+                source_group = stops[current_stop + 1]["group"] if current_stop in (0, 1) else None
+                next_group = stops[next_stop + 1]["group"] if next_stop is not None else None
+                heading_to_source = next_group is not None and src_id in group_sources.get(next_group, set())
+                waiting_at_source = (source_group is not None
+                                     and src_id in group_sources.get(source_group, set())
+                                     and state in ("AT_TERMINAL", "IN_DEPOT"))
                 if not (heading_to_source or waiting_at_source):
                     continue
                 raw_cargo = parse_json(vehicle.get("cargo"))
