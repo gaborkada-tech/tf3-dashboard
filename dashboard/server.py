@@ -1065,8 +1065,8 @@ def api_freight_advisor(q: dict) -> dict:
                 continue
             quantity = min(source_left, room)
             if quantity < minimum:
-                if source_left < minimum and active_capacity > 0:
-                    reason_text = "A meglévő, megfelelő árut szállító vonal kapacitása már lefedi a feladó készletét."
+                if source_left < minimum and reserved_source_stock.get((src["id"], src["cargo_id"]), 0) > 0:
+                    reason_text = "A feladó készletének egy részét már lefoglalja egy másik célállomásra elindított vonat."
                 elif source_left < minimum:
                     reason_text = f"A feladó szabad készlete ({source_left}) nem éri el a minimális fuvarmennyiséget ({minimum})."
                 else:
