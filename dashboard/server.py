@@ -814,6 +814,7 @@ def api_freight_advisor(q: dict) -> dict:
     in_transit = {}
     in_transit_by_route = {}
     in_progress = []
+    debug_transit_rows = []
     seen_transit = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
@@ -885,6 +886,15 @@ def api_freight_advisor(q: dict) -> dict:
                         "destination": str(destination_name or "Ismeretlen cél"),
                         "cargo": str(cargo_name), "cargo_id": cid_i, "quantity": quantity_on_board,
                         "state": state, "speed_ms": speed, "status": status,
+                    })
+                    debug_transit_rows.append({
+                        "line_id": route["line_id"], "line": str(route["line_name"]),
+                        "vehicle_id": str(vid), "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
+                        "source_id": src_id, "destination_key": str(dest_key),
+                        "vehicle_stop": vehicle.get("vehicle_stop"),
+                        "source_group": source_group, "destination_group": dest_group,
+                        "cargo_id": cid_i, "quantity": quantity_on_board,
+                        "state": state, "in_progress_added": True,
                     })
     in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
@@ -1147,7 +1157,8 @@ def api_freight_advisor(q: dict) -> dict:
     sell = list({item["vehicle_id"]: item for item in sell}.values())
     return {"recommendations": recommendations, "in_progress": in_progress, "excluded": excluded, "sell": sell,
             "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
-            "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid}}
+            "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid},
+            "diagnostics": {"code_marker": "freight-transit-debug-9914c24", "transit_rows": debug_transit_rows}}
 
 def api_vehicle_needs(q: dict) -> dict:
     """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
