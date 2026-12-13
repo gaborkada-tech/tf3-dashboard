@@ -729,7 +729,7 @@ def api_freight_advisor(q: dict) -> dict:
 
     # A line is relevant only when it is a direct two-terminal rail line with at least one train assigned.
     line_rows = rows("""SELECT l.line_id, l.name, ls.stop_index, ls.station_group, ls.name stop_name,
-                               vs.vehicle_id, vs.state, vs.stop_index vehicle_stop, vs.load, vs.cargo,
+                               vs.vehicle_id, vs.state, vs.stop_index vehicle_stop, vs.no_path, vs.load, vs.cargo,
                                v.name vehicle_name, v.carrier, v.capacities
                         FROM line l
                         JOIN line_stop ls ON ls.game_id=l.game_id AND ls.line_id=l.line_id AND ls.gone IS NULL
@@ -967,20 +967,21 @@ def api_freight_advisor(q: dict) -> dict:
             stops = by_line[route["line_id"]]["stops"]
             for vid, vehicle in route["vehicles"].items():
                 try:
-                    current_stop = int(vehicle.get("vehicle_stop") or 0)
+                    target_stop = int(vehicle.get("vehicle_stop"))
                 except (TypeError, ValueError):
                     continue
-                next_stop = 1 - current_stop if current_stop in (0, 1) else None
                 state = vehicle.get("state") or "UNKNOWN"
-                # In depot, the vehicle may already be assigned to this line but
-                # waiting for a free path. Its stop index still identifies the
-                # terminal it is queued for; count that terminal as its load source.
-                source_group = stops[current_stop + 1]["group"] if current_stop in (0, 1) else None
-                next_group = stops[next_stop + 1]["group"] if next_stop is not None else None
-                heading_to_source = next_group is not None and src_id in group_sources.get(next_group, set())
-                waiting_at_source = (source_group is not None
-                                     and src_id in group_sources.get(source_group, set())
-                                     and state in ("AT_TERMINAL", "IN_DEPOT"))
+                # TransportVehicle.stopIndex is the 0-based stop the train is heading
+                # to (also used as the leg index by vehiclePathItem in the Lua export).
+                # Do not invert it: a train can be EN_ROUTE with no_path=true while
+                # waiting for the occupied source terminal to become free.
+                target_group = stops[target_stop + 1]["group"] if target_stop in (0, 1) else None
+                heading_to_source = (target_group is not None
+                                     and src_id in group_sources.get(target_group, set())
+                                     and state in ("EN_ROUTE", "IN_DEPOT"))
+                waiting_at_source = (target_group is not None
+                                     and src_id in group_sources.get(target_group, set())
+                                     and state == "AT_TERMINAL")
                 if not (heading_to_source or waiting_at_source):
                     continue
                 raw_cargo = parse_json(vehicle.get("cargo"))
