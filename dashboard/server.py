@@ -811,10 +811,10 @@ def api_freight_advisor(q: dict) -> dict:
     # Count each loaded train once per destination/cargo, even if several source stockpiles share its origin station.
     cargo_names = {int(x["cargo_id"]): x.get("name") or x.get("key") or str(x["cargo_id"])
                     for x in rows("SELECT cargo_id, name, key FROM cargo_type WHERE game_id=?", (gid,))}
-    in_transit = {}
+    in_transit = {}  # destination-wide: physical receiving capacity
+    in_transit_by_source_dest = {}  # source + destination: reporting per freight pair
     in_transit_by_route = {}
     in_progress = []
-    debug_transit_rows = []
     seen_transit = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
@@ -849,6 +849,8 @@ def api_freight_advisor(q: dict) -> dict:
                     seen_transit.add(seen_key)
                     key = (dest_key, cid_i)
                     in_transit[key] = in_transit.get(key, 0) + quantity_on_board
+                    source_dest_key = (src_id, dest_key, cid_i)
+                    in_transit_by_source_dest[source_dest_key] = in_transit_by_source_dest.get(source_dest_key, 0) + quantity_on_board
                     route_key = (route["line_id"], dest_key, cid_i)
                     in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
                     state = str(vehicle.get("state") or "UNKNOWN")
@@ -886,15 +888,6 @@ def api_freight_advisor(q: dict) -> dict:
                         "destination": str(destination_name or "Ismeretlen cél"),
                         "cargo": str(cargo_name), "cargo_id": cid_i, "quantity": quantity_on_board,
                         "state": state, "speed_ms": speed, "status": status,
-                    })
-                    debug_transit_rows.append({
-                        "line_id": route["line_id"], "line": str(route["line_name"]),
-                        "vehicle_id": str(vid), "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
-                        "source_id": src_id, "destination_key": str(dest_key),
-                        "vehicle_stop": vehicle.get("vehicle_stop"),
-                        "source_group": source_group, "destination_group": dest_group,
-                        "cargo_id": cid_i, "quantity": quantity_on_board,
-                        "state": state, "in_progress_added": True,
                     })
     in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
@@ -1081,7 +1074,7 @@ def api_freight_advisor(q: dict) -> dict:
         for blocked, blocked_key in blocked_targets:
             excluded.append({
                 "source": src["name"], "destination": blocked["name"], "cargo": src["cargo"],
-                "source_stock": src["stock"], "destination_room": 0, "in_transit": in_transit.get((blocked_key, src["cargo_id"]), 0),
+                "source_stock": src["stock"], "destination_room": 0, "in_transit": in_transit_by_source_dest.get((src["id"], blocked_key, src["cargo_id"]), 0),
                 "active_line": None,
                 "reason": ("A célipar bemenő raktára megtelt." if blocked["kind"] == "industry"
                            else "A város aktuális igénye már teljesült.")
@@ -1089,7 +1082,7 @@ def api_freight_advisor(q: dict) -> dict:
         target_count = max(1, targets_per_source.get(src["id"], 0))
         minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
         for dest, dest_key in candidates:
-            transit = in_transit.get((dest_key, src["cargo_id"]), 0)
+            transit = in_transit_by_source_dest.get((src["id"], dest_key, src["cargo_id"]), 0)
             room_key = (dest_key, src["cargo_id"])
             room = remaining_dest_room.get(room_key, 0)
             # Any train already assigned to this direct A-B line means the route is
@@ -1158,7 +1151,7 @@ def api_freight_advisor(q: dict) -> dict:
     return {"recommendations": recommendations, "in_progress": in_progress, "excluded": excluded, "sell": sell,
             "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
             "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid},
-            "diagnostics": {"code_marker": "freight-transit-debug-9914c24", "transit_rows": debug_transit_rows}}
+            }
 
 def api_vehicle_needs(q: dict) -> dict:
     """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
