@@ -956,7 +956,56 @@ def api_freight_advisor(q: dict) -> dict:
     for src in sources:
         targets_per_source[src["id"]] = sum(1 for d in industry_dest.values() if d["cargo_id"] == src["cargo_id"]) + sum(
             1 for d in town_dest.values() if d["cargo_id"] == src["cargo_id"])
-    remaining_source_stock = {(src["id"], src["cargo_id"]): src["stock"] for src in sources}
+    # Reserve source stock for trains already committed to collect it. A train counts
+    # while it is approaching the source terminal, or is stopped at that terminal
+    # waiting to load. Its remaining cargo capacity is no longer available to other
+    # destination recommendations for the same source/cargo.
+    reserved_source_stock = {}
+    seen_source_reservations = set()
+    for (src_id, dest_key), routes in active.items():
+        for route in routes:
+            stops = by_line[route["line_id"]]["stops"]
+            for vid, vehicle in route["vehicles"].items():
+                try:
+                    current_stop = int(vehicle.get("vehicle_stop") or 0)
+                except (TypeError, ValueError):
+                    continue
+                next_stop = 1 - current_stop if current_stop in (0, 1) else None
+                if next_stop is None:
+                    continue
+                source_group = stops[current_stop + 1]["group"]
+                next_group = stops[next_stop + 1]["group"]
+                state = vehicle.get("state") or "UNKNOWN"
+                heading_to_source = src_id in group_sources.get(next_group, set())
+                waiting_at_source = (src_id in group_sources.get(source_group, set())
+                                     and state == "AT_TERMINAL")
+                if not (heading_to_source or waiting_at_source):
+                    continue
+                raw_cargo = parse_json(vehicle.get("cargo"))
+                capacities = parse_json(vehicle.get("capacities"))
+                for cid in route["cargo_ids"]:
+                    try:
+                        cid_i = int(cid)
+                        capacity = max(0, int(capacities.get(str(cid_i), 0) or 0))
+                        loaded = max(0, int(raw_cargo.get(str(cid_i), 0) or 0))
+                    except (TypeError, ValueError):
+                        continue
+                    if capacity <= 0:
+                        continue
+                    reservation_key = (src_id, route["line_id"], int(vid), cid_i)
+                    if reservation_key in seen_source_reservations:
+                        continue
+                    seen_source_reservations.add(reservation_key)
+                    reserved = max(0, capacity - loaded)
+                    key = (src_id, cid_i)
+                    reserved_source_stock[key] = reserved_source_stock.get(key, 0) + reserved
+
+    remaining_source_stock = {
+        (src["id"], src["cargo_id"]): max(
+            0, src["stock"] - reserved_source_stock.get((src["id"], src["cargo_id"]), 0)
+        )
+        for src in sources
+    }
     # Higher source fill wins scarce destination room; within one source, prefer the least-filled destination.
     for src in sorted(sources, key=lambda x: (-x["fill"], -x["stock"], x["name"])):
         candidates = []
@@ -1005,7 +1054,7 @@ def api_freight_advisor(q: dict) -> dict:
                 continue
             routes = [route for route in assigned_routes if src["cargo_id"] in route["cargo_ids"]]
             active_capacity = active_capacity_by_pair.get((src["id"], dest_key, src["cargo_id"]), 0)
-            source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0) - active_capacity)
+            source_left = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0))
             if room <= 0:
                 excluded.append({
                     "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
