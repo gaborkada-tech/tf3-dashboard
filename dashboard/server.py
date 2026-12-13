@@ -1012,12 +1012,15 @@ def api_freight_advisor(q: dict) -> dict:
                         continue
                     seen_source_reservations.add(reservation_key)
                     key = (src_id, cid_i)
+                    try:
+                        loaded = max(0, int(raw_cargo.get(str(cid_i), 0) or 0))
+                    except (TypeError, ValueError):
+                        loaded = 0
                     if str(cid_i) in capacities:
                         try:
                             capacity = max(0, int(capacities.get(str(cid_i), 0) or 0))
-                            loaded = max(0, int(raw_cargo.get(str(cid_i), 0) or 0))
                         except (TypeError, ValueError):
-                            capacity, loaded = 0, 0
+                            capacity = 0
                         reserved = max(0, capacity - loaded)
                     else:
                         # Without a per-cargo capacity map, only an empty train that
