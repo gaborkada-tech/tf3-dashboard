@@ -25,8 +25,8 @@ local MOD_ID = "tf3_dashboard_export"
 -- (rev 27, same schema 7: folder heightmaps instead of towns_industries; companion >= 0.18.0 reads all layouts)
 -- (rev 28, same schema: camera heading east / west fixed, low cinematic line tour, clearance no longer lifts the camera)
 -- (rev 29, same schema: stations[].catch also lists warehouses, entries carry kind; warehouses exported in the industries section with warehouse = true)
--- 8 (rev 30): the lines section carries the terminal numbering only (n, station, terminal); terminal details, waiting
---   cargo per stop and overlength are in tf3dash_line_detail.lua, for the line opened on the dashboard (companion >= 0.20.0)
+-- 8 (rev 30): terminal details and overlength are in tf3dash_line_detail.lua for the line opened on the dashboard;
+--   passenger waiting per stop is also exported in every slow lines cycle (companion >= 0.20.0)
 local SCHEMA = 8
 -- Build 40420 (8 Oct 2026) restricted app.saveUserdata to three userdata folders: heightmaps, mod_presets and
 -- towns_industries ("The directory you trying to access is not available or invalid" for any other, subfolders
@@ -1235,8 +1235,8 @@ local function lineItem(l, ctx)
 			rec.transport_modes = modes
 		end) end
 		mark("modes")
-		-- stops: configuration and terminal numbering (what every view needs). Terminal details, waiting cargo and the
-		-- overlength check are the line detail above (rev 30, #188).
+		-- stops: configuration and terminal numbering (what every view needs). Terminal details and overlength remain
+		-- in the opened-line detail; passenger waiting is exported here for every passenger line on each slow cycle.
 		pcall(function()
 			rec.stop_list = {}
 			rec.custom_filters = line.customFilters and true or false
