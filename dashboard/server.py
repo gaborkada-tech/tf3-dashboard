@@ -727,6 +727,20 @@ def api_freight_advisor(q: dict) -> dict:
             if ind:
                 group_sources.setdefault(group, set()).add(int(ind["industry_id"]))
 
+    # Export Hub destinations are emergency overflow outlets: only use them when
+    # the source industry's outgoing stock is strictly above 90% full.
+    export_hub_station_groups = {
+        int(st["station_group"]) for st in station_rows
+        if st.get("station_group") is not None
+        and "export hub" in str(st.get("name") or "").casefold()
+    }
+    export_hub_industry_ids = {
+        industry_id
+        for group in export_hub_station_groups
+        for industry_id in group_sources.get(group, set())
+        if "export hub" in str(ind_by_id.get(industry_id, {}).get("name") or "").casefold()
+    }
+
     # A line is relevant only when it is a direct two-terminal rail line with at least one train assigned.
     line_rows = rows("""SELECT l.line_id, l.name, ls.stop_index, ls.station_group, ls.name stop_name,
                                vs.vehicle_id, vs.state, vs.stop_index vehicle_stop, vs.no_path, vs.load, vs.cargo,
@@ -1117,6 +1131,14 @@ def api_freight_advisor(q: dict) -> dict:
             transit = in_transit_by_source_dest.get((src["id"], dest_key, src["cargo_id"]), 0)
             room_key = (dest_key, src["cargo_id"])
             room = remaining_dest_room.get(room_key, 0)
+            if dest["id"] in export_hub_industry_ids and src["fill"] <= 0.90:
+                excluded.append({
+                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                    "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                    "active_line": None,
+                    "reason": f"Export Hub csak 90% feletti forrásraktár-telítettségnél használható (jelenleg {src['fill'] * 100:.1f}%)."
+                })
+                continue
             # Any train already assigned to this direct A-B line means the route is
             # being established. Do not recommend another train/line while the first
             # one is still travelling to the source or waiting for its first load.
