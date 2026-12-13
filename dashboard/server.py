@@ -816,6 +816,7 @@ def api_freight_advisor(q: dict) -> dict:
     in_transit_by_route = {}
     in_progress = []
     seen_transit = set()
+    seen_progress = set()
     for (src_id, dest_key), routes in active.items():
         for route in routes:
             stops = by_line[route["line_id"]]["stops"]
@@ -881,14 +882,20 @@ def api_freight_advisor(q: dict) -> dict:
                         vehicle_id = int(vid)
                     except (TypeError, ValueError):
                         vehicle_id = str(vid)
-                    in_progress.append({
-                        "vehicle_id": vehicle_id, "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
-                        "line_id": route["line_id"], "line": str(route["line_name"]),
-                        "source": str(source_name),
-                        "destination": str(destination_name or "Ismeretlen cél"),
-                        "cargo": str(cargo_name), "cargo_id": cid_i, "quantity": quantity_on_board,
-                        "state": state, "speed_ms": speed, "status": status,
-                    })
+                    # A station group can contain several industry/warehouse aliases.
+                    # They describe one physical delivery, so show a loaded train/cargo only once.
+                    progress_key = (route["line_id"], vehicle_id, cid_i)
+                    if progress_key not in seen_progress:
+                        seen_progress.add(progress_key)
+                        stop_destination_name = stops[next_stop + 1].get("name")
+                        in_progress.append({
+                            "vehicle_id": vehicle_id, "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
+                            "line_id": route["line_id"], "line": str(route["line_name"]),
+                            "source": str(source_name),
+                            "destination": str(stop_destination_name or destination_name or "Ismeretlen cél"),
+                            "cargo": str(cargo_name), "cargo_id": cid_i, "quantity": quantity_on_board,
+                            "state": state, "speed_ms": speed, "status": status,
+                        })
     in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
     # Reserve destination space for cargo already in transit and for compatible active train capacity.
@@ -1056,6 +1063,30 @@ def api_freight_advisor(q: dict) -> dict:
                             0
                         ) or 0))
                     reserved_source_stock[key] = reserved_source_stock.get(key, 0) + reserved
+
+    # If an active direct route has an empty train but the game has not exported
+    # its cargo capacity yet (capacity=0 / capacities=[]), reserve the source stock
+    # at source level. Do not rely on stop_index: on a newly assigned line it may
+    # not reliably identify which terminal the train is approaching.
+    for (src_id, _dest_key), routes in active.items():
+        src_cargo_id = source_cargo_by_id.get(int(src_id))
+        if src_cargo_id is None:
+            continue
+        for route in routes:
+            for vehicle in route["vehicles"].values():
+                try:
+                    empty = int(vehicle.get("load") or 0) == 0
+                except (TypeError, ValueError):
+                    empty = False
+                capacities = parse_json(vehicle.get("capacities"))
+                if not isinstance(capacities, dict) or str(src_cargo_id) not in capacities:
+                    if empty:
+                        reserved_source_stock[(src_id, src_cargo_id)] = max(
+                            reserved_source_stock.get((src_id, src_cargo_id), 0),
+                            next((int(src["stock"]) for src in sources
+                                  if int(src["id"]) == src_id and int(src["cargo_id"]) == src_cargo_id), 0)
+                        )
+                        break
 
     remaining_source_stock = {
         (src["id"], src["cargo_id"]): max(
