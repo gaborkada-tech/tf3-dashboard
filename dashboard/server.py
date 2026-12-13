@@ -838,47 +838,54 @@ def api_freight_advisor(q: dict) -> dict:
                     try:
                         cid_i = int(cid)
                         quantity_on_board = max(0, int(amount or 0))
-                        if cid_i not in route["cargo_ids"] or quantity_on_board <= 0:
-                            continue
-                        seen_key = (route["line_id"], vid, dest_key, cid_i)
-                        if seen_key in seen_transit:
-                            continue
-                        seen_transit.add(seen_key)
-                        key = (dest_key, cid_i)
-                        in_transit[key] = in_transit.get(key, 0) + quantity_on_board
-                        route_key = (route["line_id"], dest_key, cid_i)
-                        in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
-                        state = vehicle.get("state") or "UNKNOWN"
-                        speed = float(vehicle.get("speed_ms") or 0)
-                        if state == "EN_ROUTE" and speed > 0:
-                            status = "Úton a célállomás felé"
-                        elif state == "EN_ROUTE":
-                            status = "Úton, jelenleg áll"
-                        elif state == "AT_TERMINAL":
-                            status = "Terminálon, rakomány várakozik"
-                        elif state == "IN_DEPOT":
-                            status = "Depóban"
-                        else:
-                            status = f"Állapot: {state}"
-                        destination_name = (town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
-                                            else ind_by_id.get(dest_key, {}).get("name"))
-                        cargo_name = cargo_names.get(cid_i, str(cid_i))
-                        matching_sources = sorted(
-                            ind_by_id.get(sid, {}).get("name") or f"#{sid}"
-                            for sid in group_sources.get(source_group, set())
-                            if (sid, cid_i) in source_output_pairs
-                        )
-                        source_name = " / ".join(matching_sources) if matching_sources else (ind_by_id.get(src_id, {}).get("name") or f"#{src_id}")
-                        in_progress.append({
-                            "vehicle_id": int(vid), "vehicle": vehicle.get("vehicle_name") or f"#{vid}",
-                            "line_id": route["line_id"], "line": route["line_name"],
-                            "source": source_name,
-                            "destination": destination_name or "Ismeretlen cél",
-                            "cargo": cargo_name, "cargo_id": cid_i, "quantity": quantity_on_board,
-                            "state": state, "speed_ms": speed, "status": status,
-                        })
                     except (TypeError, ValueError):
-                        pass
+                        continue
+                    if cid_i not in route["cargo_ids"] or quantity_on_board <= 0:
+                        continue
+                    seen_key = (route["line_id"], vid, dest_key, cid_i)
+                    if seen_key in seen_transit:
+                        continue
+                    seen_transit.add(seen_key)
+                    key = (dest_key, cid_i)
+                    in_transit[key] = in_transit.get(key, 0) + quantity_on_board
+                    route_key = (route["line_id"], dest_key, cid_i)
+                    in_transit_by_route[route_key] = in_transit_by_route.get(route_key, 0) + quantity_on_board
+                    state = str(vehicle.get("state") or "UNKNOWN")
+                    try:
+                        speed = float(vehicle.get("speed_ms") or 0)
+                    except (TypeError, ValueError):
+                        speed = 0.0
+                    if state == "EN_ROUTE" and speed > 0:
+                        status = "Úton a célállomás felé"
+                    elif state == "EN_ROUTE":
+                        status = "Úton, jelenleg áll"
+                    elif state == "AT_TERMINAL":
+                        status = "Terminálon, rakomány várakozik"
+                    elif state == "IN_DEPOT":
+                        status = "Depóban"
+                    else:
+                        status = f"Állapot: {state}"
+                    destination_name = (town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
+                                        else ind_by_id.get(dest_key, {}).get("name"))
+                    cargo_name = cargo_names.get(cid_i, str(cid_i))
+                    matching_sources = sorted(
+                        ind_by_id.get(sid, {}).get("name") or f"#{sid}"
+                        for sid in group_sources.get(source_group, set())
+                        if (sid, cid_i) in source_output_pairs
+                    )
+                    source_name = " / ".join(matching_sources) if matching_sources else (ind_by_id.get(src_id, {}).get("name") or f"#{src_id}")
+                    try:
+                        vehicle_id = int(vid)
+                    except (TypeError, ValueError):
+                        vehicle_id = str(vid)
+                    in_progress.append({
+                        "vehicle_id": vehicle_id, "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
+                        "line_id": route["line_id"], "line": str(route["line_name"]),
+                        "source": str(source_name),
+                        "destination": str(destination_name or "Ismeretlen cél"),
+                        "cargo": str(cargo_name), "cargo_id": cid_i, "quantity": quantity_on_board,
+                        "state": state, "speed_ms": speed, "status": status,
+                    })
     in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
     # Reserve destination space for cargo already in transit and for compatible active train capacity.
