@@ -713,7 +713,7 @@ def api_freight_advisor(q: dict) -> dict:
 
     # The source station catchment links a line's terminal to the actual stock-list entity, not its display name.
     has_catch = "catch" in {r["name"] for r in rows("PRAGMA table_info(station)")}
-    station_rows = rows(f"""SELECT station_group, town_id, {"catch" if has_catch else "NULL AS catch"}
+    station_rows = rows(f"""SELECT station_group, town_id, name, {"catch" if has_catch else "NULL AS catch"}
                             FROM station WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL""", (gid,))
     group_sources, group_towns = {}, {}
     for st in station_rows:
