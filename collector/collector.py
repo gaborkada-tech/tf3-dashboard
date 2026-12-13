@@ -812,13 +812,15 @@ class Store:
                     max_load = as_list(g(s, "max_load")) if isinstance(s, dict) else []
                     terminals = [x for x in as_list(g(s, "terminals")) if isinstance(x, dict)] if isinstance(s, dict) else []
                     alternatives = [x for x in as_list(g(s, "alternatives")) if isinstance(x, dict)] if isinstance(s, dict) else []
+                    waiting_present = isinstance(s, dict) and "waiting" in s
                     waiting = [x for x in as_list(g(s, "waiting")) if isinstance(x, dict) and x.get("cargo_type") is not None] if isinstance(s, dict) else []
                     terminals_json = json.dumps(terminals) if terminals else None
-                    waiting_json = json.dumps([{"cargo_type": x["cargo_type"] + shift, "total": g(x, "total"), "bad": g(x, "bad")} for x in waiting]) if waiting else None
+                    waiting_json = json.dumps([{"cargo_type": x["cargo_type"] + shift, "total": g(x, "total"), "bad": g(x, "bad")} for x in waiting]) if waiting_present else None
                     k = kept.get(i)
                     if k is not None and k[0] == g(s, "station_group") and not g(s, "gone"):
                         terminals_json = _merge_terminals(terminals, k[1])
-                        waiting_json = k[2]
+                        if not waiting_present:
+                            waiting_json = k[2]
                     self.con.execute(
                         """INSERT OR REPLACE INTO line_stop(game_id, line_id, stop_index, station_group, station, terminal, name,
                            load_mode, min_wait, max_wait, max_add_wait, waypoints, force_unload, no_load, max_load,
