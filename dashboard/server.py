@@ -994,15 +994,27 @@ def api_freight_advisor(q: dict) -> dict:
                     and src_id in group_sources.get(target_group, set())
                     and state in ("EN_ROUTE", "IN_DEPOT", "AT_TERMINAL")
                 )
-                if not at_or_heading_to_source:
-                    continue
-
                 raw_cargo = parse_json(vehicle.get("cargo"))
                 if not isinstance(raw_cargo, dict):
                     raw_cargo = {}
                 capacities = parse_json(vehicle.get("capacities"))
                 if not isinstance(capacities, dict):
                     capacities = {}
+
+                # A newly assigned train can have no per-cargo capacity metadata at all.
+                # In that case stop_index is not reliable enough to decide whether its
+                # empty capacity is already committed: the train may be on either leg of
+                # the direct A-B route. Reserve this source's stock for an empty train on
+                # that route, otherwise the advisor offers the same stock to a second
+                # destination while the first train is still preparing to collect it.
+                missing_source_capacity = str(source_cargo_id) not in capacities
+                empty_unmeasured_train = (
+                    missing_source_capacity
+                    and int(vehicle.get("load") or 0) == 0
+                    and state in ("EN_ROUTE", "IN_DEPOT", "AT_TERMINAL")
+                )
+                if not at_or_heading_to_source and not empty_unmeasured_train:
+                    continue
 
                 # Some train exports (notably newly created trains before their first
                 # cargo load) contain no per-cargo capacity map. In that case reserve
