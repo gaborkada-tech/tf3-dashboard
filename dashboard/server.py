@@ -1020,7 +1020,12 @@ def api_freight_advisor(q: dict) -> dict:
                             capacity, loaded = 0, 0
                         reserved = max(0, capacity - loaded)
                     else:
-                        reserved = max(0, int(next(
+                        # Without a per-cargo capacity map, only an empty train that
+                        # is still approaching/waiting at the source can reserve stock.
+                        # If it already carries this cargo, that amount is accounted
+                        # for by in_transit; reserving the whole source stock again
+                        # would incorrectly make the remaining stock appear to be zero.
+                        reserved = 0 if loaded > 0 else max(0, int(next(
                             (src["stock"] for src in sources
                              if int(src["id"]) == src_id and int(src["cargo_id"]) == cid_i),
                             0
