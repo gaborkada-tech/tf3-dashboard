@@ -1586,6 +1586,70 @@ local function industryItem(i, ctx)
 				if c then local m = c.transf; rec.pos = { x = num(m[13]), y = num(m[14]), z = num(m[15]) }; rec.construction = c.fileName end
 			end)
 			pcall(readPiles, rec, wh.stockList)
+
+			-- Diagnostic export: ask the same cargo utility used by the warehouse UI for its stock
+			-- configurations, and independently enumerate cargo types/counts through the stock API.
+			-- This is intentionally additive: existing stock fields and dashboard behaviour stay unchanged.
+			local probe = { stock_list = num(wh.stockList), stocks = {} }
+			local function plain(value, depth, seen)
+				local tv = type(value)
+				if tv == "nil" or tv == "boolean" or tv == "number" or tv == "string" then return value end
+				if depth <= 0 then return tostring(value) end
+				if tv ~= "table" and tv ~= "userdata" then return tostring(value) end
+				if seen[value] then return "<cycle>" end
+				seen[value] = true
+				local out, n = {}, 0
+				local ok = pcall(function()
+					for k, v in pairs(value) do
+						n = n + 1
+						if n <= 200 then out[tostring(k)] = plain(v, depth - 1, seen) end
+					end
+				end)
+				if not ok or n == 0 then
+					local len = 0
+					pcall(function() len = math.min(#value, 200) end)
+					for j = 1, len do
+						local got, v = pcall(function() return value[j] end)
+						if got then out[j] = plain(v, depth - 1, seen) end
+					end
+				end
+				seen[value] = nil
+				if next(out) == nil then return tostring(value) end
+				return out
+			end
+			local okUtil, cargoUtil = pcall(function() return ug_require("::/gui/main/cargo_util.tl") end)
+			if okUtil and cargoUtil and type(cargoUtil.calculateStockConfigs) == "function" then
+				local okCfg, configs = pcall(cargoUtil.calculateStockConfigs, wh.stockList)
+				if okCfg then probe.calculate_stock_configs = plain(configs, 6, {})
+				else probe.calculate_stock_configs_error = tostring(configs) end
+			else
+				probe.cargo_util_error = tostring(cargoUtil)
+			end
+			local slc = comp(wh.stockList, api.type.ComponentType.STOCK_LIST)
+			local stockList = arr(slc and slc.stocks)
+			local stockSystem = api.engine.system.simEntityAtStockSystem
+			for stockIndex, stock in ipairs(stockList) do
+				local stockId = stockIndex - 1
+				local entry = { stock_id = stockId, cargo_type_field = num(stock.cargoType),
+					stock_type = enumName("StockListType", { "InputStock", "OutputStock", "StorageStock" }, stock.type),
+					cargo_types = {} }
+				local okTypes, types = pcall(api.engine.util.stock.getStockCargoTypes, wh.stockList, stockId)
+				if okTypes then
+					for _, cargoType in ipairs(arr(types)) do
+						local ct = num(cargoType)
+						local cargo = { cargo_type = ct, cargo = ct and cargoNames[ct] or nil }
+					local okCount, amount = pcall(stockSystem.getStockCountForCargoType, wh.stockList, stockId, cargoType)
+					if okCount then cargo.stock = num(amount) else cargo.count_error = tostring(amount) end
+					entry.cargo_types[#entry.cargo_types + 1] = cargo
+				end
+			else
+				entry.cargo_types_error = tostring(types)
+			end
+			local okTotal, total = pcall(stockSystem.getStockCount, wh.stockList, stockId)
+			if okTotal then entry.total_stock = num(total) else entry.total_stock_error = tostring(total) end
+			probe.stocks[#probe.stocks + 1] = entry
+			end
+			rec.stock_probe = probe
 			return rec
 		end
 		local ind = comp(i, api.type.ComponentType.INDUSTRY)
