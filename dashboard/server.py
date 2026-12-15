@@ -1329,7 +1329,7 @@ def api_vehicle_needs(q: dict) -> dict:
             sell_vehicle_ids = [int(x["vehicle_id"]) for x in sell_candidates]
             if sell_vehicles:
                 recommendation = "sell"
-            elif largest_capacity is not None and waiting > largest_capacity and empty_moving == 0 and in_depot == 0:
+            elif largest_capacity is not None and waiting > largest_capacity and empty_count == 0:
                 recommendation = "buy"
                 buy_count = 1
             else:
