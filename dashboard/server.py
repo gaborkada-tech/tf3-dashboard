@@ -985,8 +985,12 @@ def api_freight_advisor(q: dict) -> dict:
     excluded = []
     targets_per_source = {}
     for src in sources:
-        targets_per_source[src["id"]] = sum(1 for d in industry_dest.values() if d["cargo_id"] == src["cargo_id"]) + sum(
-            1 for d in town_dest.values() if d["cargo_id"] == src["cargo_id"])
+        # Export Hubs are emergency outlets, not ordinary targets; they must not
+        # lower the minimum shipment threshold for regular destinations.
+        targets_per_source[src["id"]] = sum(
+            1 for d in industry_dest.values()
+            if d["cargo_id"] == src["cargo_id"] and d["id"] not in export_hub_industry_ids
+        ) + sum(1 for d in town_dest.values() if d["cargo_id"] == src["cargo_id"])
     # Reserve source stock for trains already committed to collect it. A train counts
     # while it is approaching the source terminal, or is stopped at that terminal
     # waiting to load. Its remaining cargo capacity is no longer available to other
@@ -1127,18 +1131,44 @@ def api_freight_advisor(q: dict) -> dict:
             })
         target_count = max(1, targets_per_source.get(src["id"], 0))
         minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
+        source_left_for_gate = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0))
+        # Export Hub is a last-resort outlet: it is eligible only when every
+        # ordinary industry destination for this cargo is already blocked.
+        # A regular industry is considered available only if it has room, no
+        # direct route is already being established, and the shipment can meet
+        # the same minimum quantity used below.
+        regular_industry_available = any(
+            dest["kind"] == "industry"
+            and dest["id"] not in export_hub_industry_ids
+            and remaining_dest_room.get((dest_key, src["cargo_id"]), 0) > 0
+            and not active.get((src["id"], dest_key), [])
+            and min(
+                source_left_for_gate,
+                remaining_dest_room.get((dest_key, src["cargo_id"]), 0)
+            ) >= minimum
+            for dest, dest_key in candidates
+        )
         for dest, dest_key in candidates:
             transit = in_transit_by_source_dest.get((src["id"], dest_key, src["cargo_id"]), 0)
             room_key = (dest_key, src["cargo_id"])
             room = remaining_dest_room.get(room_key, 0)
-            if dest["id"] in export_hub_industry_ids and src["fill"] <= 0.90:
-                excluded.append({
-                    "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
-                    "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
-                    "active_line": None,
-                    "reason": f"Export Hub csak 90% feletti forrásraktár-telítettségnél használható (jelenleg {src['fill'] * 100:.1f}%)."
-                })
-                continue
+            if dest["id"] in export_hub_industry_ids:
+                if src["fill"] <= 0.90:
+                    excluded.append({
+                        "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                        "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                        "active_line": None,
+                        "reason": f"Export Hub csak 90% feletti forrásraktár-telítettségnél használható (jelenleg {src['fill'] * 100:.1f}%)."
+                    })
+                    continue
+                if regular_industry_available:
+                    excluded.append({
+                        "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
+                        "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
+                        "active_line": None,
+                        "reason": "Export Hub csak akkor használható, ha az összes többi ipari célpont kizárásra került."
+                    })
+                    continue
             # Any train already assigned to this direct A-B line means the route is
             # being established. Do not recommend another train/line while the first
             # one is still travelling to the source or waiting for its first load.
