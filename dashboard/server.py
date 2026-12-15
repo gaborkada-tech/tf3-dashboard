@@ -1308,6 +1308,7 @@ def api_vehicle_needs(q: dict) -> dict:
         waiting = int(demand_stop.get("waiting_pax") or 0)
         largest_capacity = v.get("largest_capacity")
         vehicle_count = int(v.get("vehicle_count") or 0)
+        empty_count = int(v.get("empty_count") or 0)
         empty_moving = int(v.get("empty_moving") or 0)
         in_depot = int(v.get("in_depot") or 0)
 
