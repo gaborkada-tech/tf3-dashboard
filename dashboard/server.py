@@ -1375,7 +1375,8 @@ def api_vehicle_needs(q: dict) -> dict:
             # largest bus capacity on the line. Do not rely on per-vehicle capacity
             # metadata, which may be zero/missing for empty buses in the export.
             total_capacity = vehicle_count * capacity
-            required_count = math.ceil(waiting / capacity) if capacity > 0 and waiting > 0 else 0
+            # A bus supply line must retain at least one bus even when nobody is waiting.
+            required_count = max(1, math.ceil(waiting / capacity)) if capacity > 0 else 1
 
             # Buy only the capacity deficit, rounded up to whole buses of the largest current size.
             if capacity > 0 and waiting > total_capacity:
