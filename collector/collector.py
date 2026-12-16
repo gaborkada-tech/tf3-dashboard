@@ -952,6 +952,43 @@ class Store:
                     key = ("in" if p.get("kind") == "in" else "out", p["cargo_type"])
                     cur = piles.setdefault(key, [0, 0])
                     cur[0] += int(p.get("stock") or 0); cur[1] += int(p.get("capacity") or 0)
+            # StorageStock uses cargo_type=-1 in the legacy stock list. The mod's
+            # stock_probe contains the actual cargo IDs and per-cargo quantities; use
+            # those for warehouses so downstream station catchments can aggregate them.
+            if i.get("warehouse"):
+                probe = i.get("stock_probe") if isinstance(i.get("stock_probe"), dict) else {}
+                probe_stocks = as_list(probe.get("stocks"))
+                configs = as_list(probe.get("calculate_stock_configs"))
+                config_by_stock: dict[int, dict] = {}
+                for cfg in configs:
+                    if not isinstance(cfg, dict):
+                        continue
+                    for stock_id in as_list(cfg.get("ids")):
+                        try:
+                            config_by_stock[int(stock_id)] = cfg
+                        except (TypeError, ValueError):
+                            continue
+                exact_piles: dict = {}
+                for stock_item in probe_stocks:
+                    if not isinstance(stock_item, dict):
+                        continue
+                    stock_id = stock_item.get("stock_id")
+                    cfg = config_by_stock.get(int(stock_id)) if stock_id is not None else None
+                    capacity = cfg.get("capacity") if isinstance(cfg, dict) else None
+                    if capacity is None:
+                        capacity = sum(int(p.get("capacity") or 0) for p in as_list(i.get("stock"))
+                                       if isinstance(p, dict))
+                    for cargo_item in as_list(stock_item.get("cargo_types")):
+                        if not isinstance(cargo_item, dict) or cargo_item.get("cargo_type") is None:
+                            continue
+                        cargo_id = cargo_item["cargo_type"]
+                        key = ("out", cargo_id)
+                        current = exact_piles.setdefault(key, [0, 0])
+                        current[0] += int(cargo_item.get("stock") or 0)
+                        current[1] += int(capacity or 0)
+                if exact_piles:
+                    piles = exact_piles
+
             for c in as_list(i.get("inputs")):
                 if isinstance(c, dict) and c.get("cargo_type") is not None:
                     pile = piles.pop(("in", c["cargo_type"]), (None, None))
