@@ -3155,7 +3155,30 @@ local COMMANDS = {
 	-- camera (GUI thread only, no simulation command involved)
 	focus_entity = function(args)
 		local e = num(args and args.entity); if not e then error("missing args.entity") end
-		api.gui.camera.focusEntity(e); return true
+		if not api.engine.entityExists(e) then error("entity does not exist: " .. tostring(e)) end
+
+		-- A running dashboard camera path writes setCameraData every frame and would immediately
+		-- overwrite focusEntity. Likewise follow_view keeps applying its framing while it settles.
+		camPathStop("focus_entity")
+		followFrame = nil
+
+		-- focusEntity does not reliably detach an existing follow camera. The game's own camera
+		-- controls detach it by focusing the current position first, then applying the new target.
+		local okF, f = pcall(api.gui.camera.getFollowEntity)
+		if okF and type(f) == "table" and (num(f[1]) or 0) > 0 then
+			local c = api.gui.camera.getCameraData()
+			api.gui.camera.focusPosition(api.type.Vec3f.new(num(c.x) or 0, num(c.y) or 0, 0), num(c.z) or 600)
+		end
+
+		api.gui.camera.focusEntity(e)
+		local okC, c = pcall(api.gui.camera.getCameraData)
+		if okC and c then
+			debug(string.format("focus_entity %d -> camera %.1f, %.1f, distance %.1f",
+				e, num(c.x) or 0, num(c.y) or 0, num(c.z) or 0))
+		else
+			debug("focus_entity " .. tostring(e) .. " -> camera data unavailable")
+		end
+		return true
 	end,
 	focus_position = function(args)
 		local x, y = num(args and args.x), num(args and args.y)
