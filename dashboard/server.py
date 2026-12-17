@@ -1035,11 +1035,10 @@ def api_freight_advisor(q: dict) -> dict:
                 load = int(vehicle.get("load") or 0)
                 for cargo_id in reservable_cargo_ids:
                     missing_source_capacity = str(cargo_id) not in capacities
-                    empty_unmeasured_train = (
-                        missing_source_capacity and load == 0
-                        and state in ("EN_ROUTE", "IN_DEPOT", "AT_TERMINAL")
-                    )
-                    if not at_or_heading_to_source and not empty_unmeasured_train:
+                    # Missing cargo-capacity metadata is not evidence that an empty train
+                    # is still going to collect this source. Only reserve it while the
+                    # vehicle is actually approaching the source terminal or waiting there.
+                    if not at_or_heading_to_source:
                         continue
                     reservation_key = (src_id, route["line_id"], int(vid), cargo_id)
                     if reservation_key in seen_source_reservations:
@@ -1079,16 +1078,28 @@ def api_freight_advisor(q: dict) -> dict:
                 reservable_cargo_ids = set(source_cargo_ids)
             if not reservable_cargo_ids:
                 continue
+            stops = by_line[route["line_id"]]["stops"]
             for vehicle in route["vehicles"].values():
                 try:
                     empty = int(vehicle.get("load") or 0) == 0
                 except (TypeError, ValueError):
                     empty = False
+                try:
+                    target_stop = int(vehicle.get("vehicle_stop"))
+                except (TypeError, ValueError):
+                    target_stop = -1
+                state = vehicle.get("state") or "UNKNOWN"
+                target_group = stops[target_stop + 1]["group"] if target_stop in (0, 1) else None
+                at_or_heading_to_source = (
+                    target_group is not None
+                    and src_id in group_sources.get(target_group, set())
+                    and state in ("EN_ROUTE", "IN_DEPOT", "AT_TERMINAL")
+                )
                 capacities = parse_json(vehicle.get("capacities"))
                 if not isinstance(capacities, dict):
                     capacities = {}
                 for cargo_id in reservable_cargo_ids:
-                    if str(cargo_id) not in capacities and empty:
+                    if str(cargo_id) not in capacities and empty and at_or_heading_to_source:
                         reserved_source_stock[(src_id, cargo_id)] = max(
                             reserved_source_stock.get((src_id, cargo_id), 0),
                             next((int(src["stock"]) for src in sources
