@@ -912,6 +912,58 @@ def api_freight_advisor(q: dict) -> dict:
                         })
     in_progress.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold(), x["cargo"].casefold()))
 
+    # Informational warning: a relevant train has left the source terminal with no cargo.
+    empty_departures = []
+    seen_empty_departures = set()
+    for (src_id, dest_key), routes in active.items():
+        source_cargo_ids = {int(x["cargo_id"]) for x in sources if int(x["id"]) == int(src_id)}
+        for route in routes:
+            stops = by_line[route["line_id"]]["stops"]
+            supported = source_cargo_ids.intersection(route["cargo_ids"]) if route["cargo_ids"] else (
+                source_cargo_ids if len(source_cargo_ids) == 1 else set()
+            )
+            if not supported:
+                continue
+            for vid, vehicle in route["vehicles"].items():
+                if str(vehicle.get("state") or "") != "EN_ROUTE":
+                    continue
+                try:
+                    if int(vehicle.get("load") or 0) != 0:
+                        continue
+                    current_stop = int(vehicle.get("vehicle_stop"))
+                except (TypeError, ValueError):
+                    continue
+                if current_stop not in (0, 1):
+                    continue
+                source_group = stops[current_stop + 1]["group"]
+                dest_group = stops[(1 - current_stop) + 1]["group"]
+                if src_id not in group_sources.get(source_group, set()):
+                    continue
+                destination_matches = (
+                    dest_key[1] in group_towns.get(dest_group, set())
+                    if isinstance(dest_key, tuple)
+                    else dest_key in group_sources.get(dest_group, set())
+                )
+                if not destination_matches:
+                    continue
+                key = (route["line_id"], int(vid), int(src_id), str(dest_key))
+                if key in seen_empty_departures:
+                    continue
+                seen_empty_departures.add(key)
+                source_name = ind_by_id.get(src_id, {}).get("name") or f"#{src_id}"
+                destination_name = stops[(1 - current_stop) + 1].get("name") or (
+                    town_names.get(dest_key[1]) if isinstance(dest_key, tuple)
+                    else ind_by_id.get(dest_key, {}).get("name")
+                ) or "Ismeretlen cél"
+                empty_departures.append({
+                    "vehicle_id": int(vid), "vehicle": str(vehicle.get("vehicle_name") or f"#{vid}"),
+                    "line_id": route["line_id"], "line": str(route["line_name"]),
+                    "source": str(source_name), "destination": str(destination_name),
+                    "cargo": ", ".join(cargo_names.get(cid, str(cid)) for cid in sorted(supported)),
+                    "status": "Üresen elindult a feladótól"
+                })
+    empty_departures.sort(key=lambda x: (x["line"].casefold(), x["vehicle"].casefold()))
+
     # Reserve destination space for cargo already in transit and for compatible active train capacity.
     active_capacity_by_pair = {}
     reserved_capacity_by_dest = {}
@@ -1243,8 +1295,8 @@ def api_freight_advisor(q: dict) -> dict:
     recommendations = list(unique.values())
     recommendations.sort(key=lambda x: (-x["priority"], -x["quantity"], x["source"], x["destination"]))
     sell = list({item["vehicle_id"]: item for item in sell}.values())
-    return {"recommendations": recommendations, "in_progress": in_progress, "excluded": excluded, "sell": sell,
-            "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
+    return {"recommendations": recommendations, "in_progress": in_progress, "empty_departures": empty_departures, "excluded": excluded, "sell": sell,
+            "summary": {"routes": len(recommendations), "in_progress": len(in_progress), "empty_departures": len(empty_departures), "excluded": len(excluded), "sell": len(sell), "sources": len(sources)},
             "snapshots": {"industry": industry_sid, "town": town_sid, "vehicles": vehicle_sid},
             }
 
