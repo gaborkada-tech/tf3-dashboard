@@ -1168,7 +1168,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
 
   async function renderFreightAdvisor() {
     const d = await api("/api/freight_advisor");
-    const recs = d.recommendations || [], moving = d.in_progress || [], excluded = d.excluded || [], sell = d.sell || [], summary = d.summary || {};
+    const recs = d.recommendations || [], moving = d.in_progress || [], emptyDepartures = d.empty_departures || [], excluded = d.excluded || [], sell = d.sell || [], summary = d.summary || {};
     $("#freight-summary").innerHTML = [
       ["buy", "Fuvarjavaslat", summary.routes || 0],
       ["ok", "Folyamatban", summary.in_progress || 0],
@@ -1184,6 +1184,15 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td><button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + v.line_id + '">' + esc(v.line) + '</button></td><td>' + esc(v.source) + '</td><td>' + esc(v.destination) + '</td><td>' + esc(v.cargo) + '</td><td class="num">' + int(v.quantity) + '</td><td><span class="chip ' + (v.state === "EN_ROUTE" && v.speed_ms > 0 ? "info" : "muted") + '">' + esc(v.status) + '</span></td></tr>'
       ).join("") + '</tbody>';
       bindActions(mt);
+    }
+    const emptyTable = $("#freight-empty-departures-table");
+    if (!emptyDepartures.length) {
+      emptyTable.innerHTML = '<tbody><tr><td class="muted">Nincs üresen elindult tehervonat.</td></tr></tbody>';
+    } else {
+      emptyTable.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Elvárt áru</th><th>Figyelmeztetés</th></tr></thead><tbody>' + emptyDepartures.map(v =>
+        '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td><button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + v.line_id + '">' + esc(v.line) + '</button></td><td>' + esc(v.source) + '</td><td>' + esc(v.destination) + '</td><td>' + esc(v.cargo) + '</td><td><span class="neg">' + esc(v.status) + '</span></td></tr>'
+      ).join("") + '</tbody>';
+      bindActions(emptyTable);
     }
     const table = $("#freight-table");
     if (!recs.length) {
