@@ -1085,6 +1085,16 @@ def api_freight_advisor(q: dict) -> dict:
                 load = int(vehicle.get("load") or 0)
                 for cargo_id in reservable_cargo_ids:
                     missing_source_capacity = str(cargo_id) not in capacities
+                    # A train that already carries another commodity is not going to
+                    # collect this source cargo. Multi-cargo line metadata can include
+                    # several supported types, so only the cargo actually on board
+                    # may reserve stock once the train has a non-empty load.
+                    try:
+                        loaded = max(0, int(raw_cargo.get(str(cargo_id), 0) or 0))
+                    except (TypeError, ValueError):
+                        loaded = 0
+                    if load > 0 and loaded <= 0:
+                        continue
                     # Missing cargo-capacity metadata is not evidence that an empty train
                     # is still going to collect this source. Only reserve it while the
                     # vehicle is actually approaching the source terminal or waiting there.
@@ -1095,10 +1105,6 @@ def api_freight_advisor(q: dict) -> dict:
                         continue
                     seen_source_reservations.add(reservation_key)
                     key = (src_id, cargo_id)
-                    try:
-                        loaded = max(0, int(raw_cargo.get(str(cargo_id), 0) or 0))
-                    except (TypeError, ValueError):
-                        loaded = 0
                     if str(cargo_id) in capacities:
                         try:
                             capacity = max(0, int(capacities.get(str(cargo_id), 0) or 0))
