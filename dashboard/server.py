@@ -1199,13 +1199,12 @@ def api_freight_advisor(q: dict) -> dict:
         target_count = max(1, targets_per_source.get(src["id"], 0))
         minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
         source_left_for_gate = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0))
-        # Export Hub is a last-resort outlet: it is eligible only when every
-        # ordinary industry destination for this cargo is already blocked.
-        # A regular industry is considered available only if it has room, no
-        # direct route is already being established, and the shipment can meet
-        # the same minimum quantity used below.
-        regular_industry_available = any(
-            dest["kind"] == "industry"
+        # Export Hub is a last-resort outlet: it must not consume stock while
+        # any ordinary destination (industry or town) can still receive a
+        # viable shipment. Towns matter here too: otherwise an Export Hub can
+        # reserve the entire source stock before nearby city demand is served.
+        regular_destination_available = any(
+            dest["kind"] in ("industry", "town")
             and dest["id"] not in export_hub_industry_ids
             and remaining_dest_room.get((dest_key, src["cargo_id"]), 0) > 0
             and not active.get((src["id"], dest_key), [])
@@ -1231,7 +1230,7 @@ def api_freight_advisor(q: dict) -> dict:
                         "reason": f"Export Hub csak 90% feletti forrásraktár-telítettségnél használható (jelenleg {src['fill'] * 100:.1f}%)."
                     })
                     continue
-                if regular_industry_available:
+                if regular_destination_available:
                     excluded.append({
                         "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
                         "source_stock": src["stock"], "destination_room": room, "in_transit": transit,
