@@ -798,19 +798,17 @@ def api_freight_advisor(q: dict) -> dict:
                         continue
                     if amount_i > 0:
                         max_train_capacity[cid_i] = max(max_train_capacity.get(cid_i, 0), amount_i)
+            # Line capacity is authoritative. Vehicle capacity maps can list
+            # every cargo type a consist could theoretically carry, not what this
+            # particular line is configured to transport. If line metadata is
+            # unavailable, infer support only from cargo actually on board.
             supported = set(line_cargo.get(lid, set()))
             if not supported:
                 for vehicle in line["vehicles"].values():
-                    for cid in parse_json(vehicle.get("capacities")).keys():
+                    for cid, amount in parse_json(vehicle.get("cargo")).items():
                         try:
-                            supported.add(int(cid))
-                        except (TypeError, ValueError):
-                            pass
-            if not supported:
-                for vehicle in line["vehicles"].values():
-                    for cid in parse_json(vehicle.get("cargo")).keys():
-                        try:
-                            supported.add(int(cid))
+                            if int(amount or 0) > 0:
+                                supported.add(int(cid))
                         except (TypeError, ValueError):
                             pass
             route_info = {"line_id": lid, "line_name": line["name"], "vehicles": line["vehicles"], "cargo_ids": supported}
@@ -1193,9 +1191,7 @@ def api_freight_advisor(q: dict) -> dict:
                            else "A város aktuális igénye már teljesült.")
             })
         target_count = max(1, targets_per_source.get(src["id"], 0))
-        # Small partial shipments are still useful: a town's remaining demand or
-        # the source's available stock may be below the old capacity-based threshold.
-        minimum = 1
+        minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
         source_left_for_gate = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0))
         # Export Hub is a last-resort outlet: it is eligible only when every
         # ordinary industry destination for this cargo is already blocked.
@@ -1207,10 +1203,13 @@ def api_freight_advisor(q: dict) -> dict:
             and dest["id"] not in export_hub_industry_ids
             and remaining_dest_room.get((dest_key, src["cargo_id"]), 0) > 0
             and not active.get((src["id"], dest_key), [])
-            and min(
-                source_left_for_gate,
-                remaining_dest_room.get((dest_key, src["cargo_id"]), 0)
-            ) >= minimum
+            and (
+                min(source_left_for_gate, remaining_dest_room.get((dest_key, src["cargo_id"]), 0)) >= minimum
+                or (
+                    0 < remaining_dest_room.get((dest_key, src["cargo_id"]), 0) < minimum
+                    and source_left_for_gate >= remaining_dest_room.get((dest_key, src["cargo_id"]), 0)
+                )
+            )
             for dest, dest_key in candidates
         )
         for dest, dest_key in candidates:
@@ -1263,7 +1262,11 @@ def api_freight_advisor(q: dict) -> dict:
                 })
                 continue
             quantity = min(source_left, room)
-            if quantity < minimum:
+            # Permit a below-minimum partial shipment only when the receiving
+            # destination itself is the limiting factor. Do not lower the threshold
+            # just because source stock was reserved or is temporarily insufficient.
+            destination_limited_partial = 0 < room < minimum and source_left >= room
+            if quantity < minimum and not destination_limited_partial:
                 if source_left < minimum and reserved_source_stock.get((src["id"], src["cargo_id"]), 0) > 0:
                     reason_text = "A feladó készletének egy részét már lefoglalja egy másik célállomásra elindított vonat."
                 elif source_left < minimum:
