@@ -1193,7 +1193,9 @@ def api_freight_advisor(q: dict) -> dict:
                            else "A város aktuális igénye már teljesült.")
             })
         target_count = max(1, targets_per_source.get(src["id"], 0))
-        minimum = max(1, math.floor(src["capacity"] / (target_count + 1)))
+        # Small partial shipments are still useful: a town's remaining demand or
+        # the source's available stock may be below the old capacity-based threshold.
+        minimum = 1
         source_left_for_gate = max(0, remaining_source_stock.get((src["id"], src["cargo_id"]), 0))
         # Export Hub is a last-resort outlet: it is eligible only when every
         # ordinary industry destination for this cargo is already blocked.
@@ -1235,7 +1237,12 @@ def api_freight_advisor(q: dict) -> dict:
             # Any train already assigned to this direct A-B line means the route is
             # being established. Do not recommend another train/line while the first
             # one is still travelling to the source or waiting for its first load.
-            assigned_routes = active.get((src["id"], dest_key), [])
+            # A route only blocks this cargo when its exported line/vehicle
+            # metadata confirms that it can actually carry the source commodity.
+            assigned_routes = [
+                route for route in active.get((src["id"], dest_key), [])
+                if src["cargo_id"] in route["cargo_ids"]
+            ]
             if assigned_routes:
                 excluded.append({
                     "source": src["name"], "destination": dest["name"], "cargo": src["cargo"],
