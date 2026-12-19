@@ -49,6 +49,8 @@ window.I18N = {
     supply_chain_distance: "Distance",
     supply_chain_production: "Produced / max per year",
     supply_chain_demand: "Unmet demand / consumption",
+    supply_chain_train_consist: "Suggested train (under 320 m)",
+    supply_chain_no_consist: "No eligible locomotive / compatible wagon",
     supply_chain_no_target: "No compatible receiver found",
     supply_chain_empty: "No producer-only industries found",
     supply_chain_empty_hint: "The chain starts with industries that have outputs and no inputs. Check that the latest industry cargo export is available.",
