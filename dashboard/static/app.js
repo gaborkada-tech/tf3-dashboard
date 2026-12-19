@@ -3798,8 +3798,48 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     if (hit) { tip.style.display = "block"; tip.style.left = (hit.mx + 14) + "px"; tip.style.top = (hit.my + 14) + "px"; tip.innerHTML = hit.txt; } else tip.style.display = "none";
   }
 
+  // ------------------------------------------------------------ supply chain
+  async function renderSupplyChain() {
+    const d = await api("/api/supply_chain");
+    const chains = d.chains || [], sum = d.summary || {};
+    $("#supply-chain-summary").innerHTML = [
+      ["buy", t("supply_chain_producers", { n: sum.producers || 0 })],
+      ["buy", t("supply_chain_outputs", { n: sum.outputs || 0 })],
+      ["ok", t("supply_chain_destinations", { n: sum.destinations || 0 })]
+    ].map(([kind, label]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span></div>`).join("");
+    const flat = [];
+    chains.forEach(c => {
+      if (!c.candidates.length) {
+        flat.push({ ...c, target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
+        return;
+      }
+      c.candidates.forEach(x => flat.push({ ...c, ...x }));
+    });
+    renderTable($("#supply-chain-table"), [
+      { key: "source_name", label: t("supply_chain_source"), icon: "industry", sticky: true,
+        render: x => `${esc(x.source_name)} <small class="muted">#${x.source_id}</small>` },
+      { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
+      { key: "target_name", label: t("supply_chain_target"), icon: "industry",
+        render: x => x.target_kind === "none" ? `<span class="muted">${esc(x.target_name)}</span>` : `${esc(x.target_name)} <small class="muted">#${x.target_id}</small>` },
+      { key: "target_kind", label: t("supply_chain_target_type"),
+        render: x => x.target_kind === "town" ? t("tab_towns") : x.target_kind === "industry" ? t("tab_industries") : "–" },
+      { key: "priority", label: t("supply_chain_priority"), num: true,
+        render: x => x.priority == null ? "–" : x.priority === 1 ? `<span class="chip ok">${t("supply_chain_primary")}</span>` : `<span class="chip">${t("supply_chain_fallback_n", { n: x.priority })}</span>` },
+      { key: "distance_m", label: t("supply_chain_distance"), num: true,
+        render: x => x.distance_m == null ? "–" : `${num(x.distance_m / 1000, 2)} km` },
+      { key: "produced_year", label: t("supply_chain_production"), num: true,
+        render: x => `${int(x.produced_year || 0)} / ${int(x.max_prod_year || 0)}` },
+      { key: "target_demand", label: t("supply_chain_demand"), num: true,
+        render: x => x.target_demand == null ? "–" : int(x.target_demand) },
+      { key: "act", label: "", noicon: true, render: x => x.target_kind === "none" ? "" :
+        `<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.target_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button>` }
+    ], flat, { defaultSort: "source_name", defaultAsc: true,
+      empty: { icon: "industry", text: t("supply_chain_empty"), hint: t("supply_chain_empty_hint") } });
+    bindActions($("#supply-chain-table"));
+  }
+
   // ------------------------------------------------------------ refresh loop
-  const RENDER = { overview: renderOverview, lines: renderLines, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
+  const RENDER = { overview: renderOverview, lines: renderLines, "vehicle-needs": renderVehicleNeeds, "supply-chain": renderSupplyChain, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
   let busy = false, again = false;
   // A pointer button held down = the user is mid-click. Re-rendering now would swap the element under
   // the pointer between mousedown and mouseup and the browser would drop the click (one had to click twice).
