@@ -1083,40 +1083,15 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       return `<span class="${l.avg_balance < 0 ? "mneg" : "mpos"}" title="${esc(t("avg_balance_tip", { n }) + (part ? "\n" + t("avg_balance_partial_tip", { k, n }) : ""))}">${part ? "~" : ""}${money(l.avg_balance)}</span>`; };
 
   async function renderVehicleNeeds() {
-    const [d, freight] = await Promise.all([
-      api("/api/vehicle_needs"),
-      api("/api/freight_advisor")
-    ]);
+    const d = await api("/api/vehicle_needs");
     const lines = d.lines || [], sum = d.summary || { buy: 0, sell: 0, expand: 0, ok: 0 };
-    const freightRecs = freight.recommendations || [], freightSell = freight.sell || [];
     $("#tram-needs-summary").innerHTML = [
       ["buy", t("tram_buy_count"), sum.buy || 0],
       ["sell", t("tram_sell_count"), sum.sell || 0],
       ["buy", t("tram_expand_count"), sum.expand || 0],
       ["sell", "Kocsicsökkentés", sum.shrink || 0],
-      ["buy", "Teherfuvar-javaslat", freightRecs.length],
-      ["sell", "Eladható tehervonat", freightSell.length],
       ["ok", t("tram_ok_count"), sum.ok || 0]
     ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
-
-    const freightBuyTable = $("#freight-needs-buy-table");
-    if (!freightRecs.length) {
-      freightBuyTable.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs új teherszállítási fuvarjavaslat.</td></tr></tbody>';
-    } else {
-      freightBuyTable.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Áru</th><th class="num">Mennyiség</th><th class="num">Feladó telítettsége</th><th class="num">Vonatkapacitás</th><th>Indoklás</th></tr></thead><tbody>' + freightRecs.map(r =>
-        '<tr><td>' + (r.source_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.source_id + '" title="Feladó megtekintése">' + esc((r.source_kind === "warehouse" ? "Raktár · " : "") + r.source) + '</button>' : esc((r.source_kind === "warehouse" ? "Raktár · " : "") + r.source)) + '</td><td>' + (r.destination_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.destination_id + '" title="Célállomás / cél megtekintése">' + esc(r.destination) + '</button>' : esc(r.destination)) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num">' + Number(r.priority || 0).toFixed(1) + ' %</td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason || "") + '</td></tr>'
-      ).join("") + '</tbody>';
-    }
-
-    const freightSellTable = $("#freight-needs-sell-table");
-    if (!freightSell.length) {
-      freightSellTable.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs eladható tehervonat.</td></tr></tbody>';
-    } else {
-      freightSellTable.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Művelet</th></tr></thead><tbody>' + freightSell.map(v =>
-        '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td>' + esc(v.line || "–") + '</td><td>' + esc(v.source || "–") + '</td><td>' + esc(v.destination || "–") + '</td><td><span class="neg">Eladható</span></td></tr>'
-      ).join("") + '</tbody>';
-      bindActions(freightSellTable);
-    }
 
     const table = $("#tram-needs-table");
     if (!lines.length) {
@@ -1165,64 +1140,6 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     bindActions(table);
   }
 
-
-  async function renderFreightAdvisor() {
-    const d = await api("/api/freight_advisor");
-    const recs = d.recommendations || [], moving = d.in_progress || [], emptyDepartures = d.empty_departures || [], excluded = d.excluded || [], sell = d.sell || [], summary = d.summary || {};
-    $("#freight-summary").innerHTML = [
-      ["buy", "Fuvarjavaslat", summary.routes || 0],
-      ["ok", "Folyamatban", summary.in_progress || 0],
-      ["warn", "Kizárva", summary.excluded || 0],
-      ["sell", "Eladható vonat", summary.sell || 0],
-      ["ok", "Feladó", summary.sources || 0]
-    ].map(([kind, label, n]) => '<div class="tram-kpi ' + kind + '"><span>' + esc(label) + '</span><strong>' + int(n) + '</strong></div>').join("");
-    const mt = $("#freight-inprogress-table");
-    if (!moving.length) {
-      mt.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs azonosított, rakománnyal közlekedő tehervonat.</td></tr></tbody>';
-    } else {
-      mt.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Áru</th><th class="num">Mennyiség</th><th>Állapot</th></tr></thead><tbody>' + moving.map(v =>
-        '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td><button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + v.line_id + '">' + esc(v.line) + '</button></td><td>' + esc(v.source) + '</td><td>' + esc(v.destination) + '</td><td>' + esc(v.cargo) + '</td><td class="num">' + int(v.quantity) + '</td><td><span class="chip ' + (v.state === "EN_ROUTE" && v.speed_ms > 0 ? "info" : "muted") + '">' + esc(v.status) + '</span></td></tr>'
-      ).join("") + '</tbody>';
-      bindActions(mt);
-    }
-    const emptyTable = $("#freight-empty-departures-table");
-    if (!emptyDepartures.length) {
-      emptyTable.innerHTML = '<tbody><tr><td class="muted">Nincs üresen elindult tehervonat.</td></tr></tbody>';
-    } else {
-      emptyTable.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Elvárt áru</th><th>Figyelmeztetés</th></tr></thead><tbody>' + emptyDepartures.map(v =>
-        '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td><button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + v.line_id + '">' + esc(v.line) + '</button></td><td>' + esc(v.source) + '</td><td>' + esc(v.destination) + '</td><td>' + esc(v.cargo) + '</td><td><span class="neg">' + esc(v.status) + '</span></td></tr>'
-      ).join("") + '</tbody>';
-      bindActions(emptyTable);
-    }
-    const table = $("#freight-table");
-    if (!recs.length) {
-      table.innerHTML = '<tbody><tr><td class="muted">Jelenleg nincs olyan szállítási igény, amely új fuvarjavaslatot indokolna.</td></tr></tbody>';
-    } else {
-      table.innerHTML = '<thead><tr><th>Honnan</th><th>Hova</th><th>Mit</th><th class="num">Mennyit</th><th class="num">Feladó telítettsége</th><th class="num">Vonat</th><th>Megjegyzés</th></tr></thead><tbody>' + recs.map(r => {
-        const source = (r.source_kind === "warehouse" ? "Raktár · " : "") + r.source;
-        const route = r.active_line_id
-          ? '<button class="btn iconbtn act" data-cmd="open_line_manager" data-line="' + r.active_line_id + '" title="Meglévő vonal megnyitása">' + esc(r.active_line || "Vonal") + '</button>'
-          : "Új vonal";
-        return '<tr><td>' + (r.source_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.source_id + '" title="Feladó megtekintése">' + esc(source) + '</button>' : esc(source)) + '</td><td>' + (r.destination_id != null ? '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + r.destination_id + '" title="Célállomás / cél megtekintése">' + esc(r.destination) + '</button>' : esc(r.destination)) + '</td><td>' + esc(r.cargo) + '</td><td class="num">' + int(r.quantity) + (r.train_count > 1 ? ' <span class="muted">(' + int(r.train_count) + ' vonat)</span>' : '') + '</td><td class="num"><span class="' + (r.priority >= 75 ? "neg" : r.priority >= 50 ? "" : "muted") + '">' + Number(r.priority).toFixed(1) + ' %</span></td><td class="num">' + int(r.train_capacity) + ' / vonat</td><td>' + esc(r.reason) + (r.in_transit ? ' · úton: ' + int(r.in_transit) : '') + ' · ' + route + '</td></tr>';
-      }).join("") + '</tbody>';
-      bindActions(table);
-    }
-    const et = $("#freight-excluded-table");
-    if (!excluded.length) {
-      et.innerHTML = '<tbody><tr><td class="muted">Nincs kizárt fuvarjelölt a jelenlegi adatok alapján.</td></tr></tbody>';
-    } else {
-      et.innerHTML = '<thead><tr><th>Feladó</th><th>Célállomás</th><th>Áru</th><th class="num">Feladó készlete</th><th class="num">Cél szabad helye</th><th>Meglévő vonal</th><th>Kizárás oka</th></tr></thead><tbody>' + excluded.map(x =>
-        '<tr><td>' + esc(x.source) + '</td><td>' + esc(x.destination) + '</td><td>' + esc(x.cargo) + '</td><td class="num">' + int(x.source_stock) + '</td><td class="num">' + int(x.destination_room) + '</td><td>' + esc(x.active_line || "–") + '</td><td>' + esc(x.reason) + '</td></tr>'
-      ).join("") + '</tbody>';
-    }
-    const st = $("#freight-sell-table");
-    if (!sell.length) {
-      st.innerHTML = '<tbody><tr><td class="muted">Nincs olyan vonat, amely bizonyítottan szállított árut, majd üresen megérkezett a célállomásra.</td></tr></tbody>';
-    } else {
-      st.innerHTML = '<thead><tr><th>Vonat</th><th>Vonal</th><th>Feladó</th><th>Célállomás</th><th>Művelet</th></tr></thead><tbody>' + sell.map(v => '<tr><td><button class="btn iconbtn act" data-cmd="select_entity" data-veh="' + v.vehicle_id + '">' + esc(v.vehicle) + '</button></td><td>' + esc(v.line || "–") + '</td><td>' + esc(v.source || "–") + '</td><td>' + esc(v.destination || "–") + '</td><td><span class="neg">Eladható</span></td></tr>').join("") + '</tbody>';
-      bindActions(st);
-    }
-  }
 
   async function renderLines() {
     const d = await api("/api/lines", { years: settings.balYears }); const lines = d.lines || []; state.cache.lines = lines;
@@ -3882,7 +3799,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   }
 
   // ------------------------------------------------------------ refresh loop
-  const RENDER = { overview: renderOverview, lines: renderLines, freight: renderFreightAdvisor, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
+  const RENDER = { overview: renderOverview, lines: renderLines, "vehicle-needs": renderVehicleNeeds, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
   let busy = false, again = false;
   // A pointer button held down = the user is mid-click. Re-rendering now would swap the element under
   // the pointer between mousedown and mouseup and the browser would drop the click (one had to click twice).
