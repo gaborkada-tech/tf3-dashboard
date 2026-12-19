@@ -257,6 +257,7 @@ class Store:
         ("line_state", "balance_year", "INTEGER"),  # income - running costs over the last 12 months (mod rev 23+)
         ("line_finance", "label", "TEXT"),  # the engine's column label of a yearly line finance point
         ("industry", "is_warehouse", "INTEGER"),  # 1 = a warehouse (WAREHOUSE component, mod rev 29+), exported in the industries section
+        ("vehicle_model", "length", "REAL"),
     )
 
     # one-shot data fixes, tracked with PRAGMA user_version
@@ -549,13 +550,13 @@ class Store:
                 continue
             caps = normalize_capacities(it.get("capacities"))
             rows.append((gid, int(it["id"]), it.get("key"), it.get("name"), it.get("carrier"), it.get("category"), it.get("year_from"), it.get("year_to"),
-                         it.get("top_speed"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
+                         it.get("top_speed"), it.get("length"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
                          it.get("capacity"), json.dumps(caps, separators=(",", ":")) if caps else None,
                          it.get("load_speed"), it.get("lifespan"), it.get("price"), year, now))
         self.con.execute("DELETE FROM vehicle_model WHERE game_id=?", (gid,))
-        self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, power, effort,
+        self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, length, power, effort,
                                  engine, weight_empty, weight_payload, capacity, capacities, load_speed, lifespan, price, price_year, received_at)
-                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         self.con.commit()
         return len(rows)
 
