@@ -1577,15 +1577,18 @@ def api_supply_chain(q: dict) -> dict:
     for rows_for_industry in by_industry.values():
         for r in rows_for_industry:
             if r["direction"] == "in":
-                industry_receivers.setdefault(r["cargo_id"], []).append(r)
+                # Normalize cargo IDs: collector/database versions may expose them
+                # with different SQLite types (e.g. INTEGER vs TEXT).
+                industry_receivers.setdefault(int(r["cargo_id"]), []).append(r)
 
     town_receivers: dict[int, list] = {}
     for r in town_supply:
         needed = float(r["needed"] or 0)
         supplied = float(r["supplied"] or 0)
         if needed > supplied:
+            cargo_id = int(r["cargo_id"])
             stock = town_stock_map.get((r["town_id"], r["cargo_id"]), {})
-            town_receivers.setdefault(r["cargo_id"], []).append({
+            town_receivers.setdefault(cargo_id, []).append({
                 "target_kind": "town", "target_id": r["town_id"], "target_name": r["name"],
                 "target_x": r["x"], "target_y": r["y"], "target_need": needed,
                 "target_supplied": supplied, "target_demand": max(0.0, needed - supplied),
@@ -1608,7 +1611,8 @@ def api_supply_chain(q: dict) -> dict:
         source = items[0]
         for output in outputs:
             candidates = []
-            for target in industry_receivers.get(output["cargo_id"], []):
+            cargo_id = int(output["cargo_id"])
+            for target in industry_receivers.get(cargo_id, []):
                 if target["industry_id"] == industry_id or target["x"] is None or target["y"] is None:
                     continue
                 candidates.append({
@@ -1618,7 +1622,7 @@ def api_supply_chain(q: dict) -> dict:
                     "target_demand": max(0, int(target["max_cons_year"] or 0) - int(target["delivered_year"] or 0)),
                     "target_stock": target["stock"], "target_capacity": target["capacity"],
                 })
-            # Town receiver dictionaries are shared between producer chains; copy them before\n            # attaching source-specific distance and priority fields.\n            candidates.extend(dict(target) for target in town_receivers.get(output["cargo_id"], []))
+            # Town receiver dictionaries are shared between producer chains; copy them before\n            # attaching source-specific distance and priority fields.\n            candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
             for candidate in candidates:
                 candidate["distance_m"] = math.hypot(
                     float(candidate["target_x"]) - float(source["x"]),
