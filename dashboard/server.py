@@ -1598,10 +1598,12 @@ def api_supply_chain(q: dict) -> dict:
     output_count = 0
     destination_count = 0
     for industry_id, items in by_industry.items():
-        outputs = [r for r in items if r["direction"] == "out"]
-        inputs = [r for r in items if r["direction"] == "in"]
-        # The first stage starts only at pure producers (e.g. farms), not processors.
-        if not outputs or inputs:
+        # An industry is a producer when it has an output cargo with positive annual
+        # production capacity. Inputs do not disqualify it: farms, for example, may
+        # consume fertilizer while producing their own cargo.
+        outputs = [r for r in items
+                   if r["direction"] == "out" and float(r["max_prod_year"] or 0) > 0]
+        if not outputs:
             continue
         source = items[0]
         for output in outputs:
