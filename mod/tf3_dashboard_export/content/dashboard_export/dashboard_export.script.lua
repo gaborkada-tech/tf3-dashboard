@@ -655,14 +655,21 @@ function CATALOGUE.cargoOfSet(set)
 end
 
 local function catalogueItem(id, resName)
-	local md = api.res.modelRep.get(id)
-	md = md and md.metadata
+	local model = api.res.modelRep.get(id)
+	local md = model and model.metadata
 	local tv = md and md.transportVehicle
 	if not tv then return nil end
 	local lv = md.landVehicle or md.waterVehicle or md.airVehicle
 	local it = { id = id, key = modelKey(id), carrier = enumName("Carrier", CARRIERS, tv.carrier) }
-	-- Length in metres, when exposed by vehicle metadata; needed for safe consist sizing.
-	it.length = num(tv.length) or num(lv and lv.length) or num(md.railVehicle and md.railVehicle.length)
+	-- Ask the engine for the physical model length (metres). This is more reliable than
+	-- guessing from metadata fields, which are absent on the current game build.
+	local okLength, modelLength = pcall(function()
+		return api.engine.util.vehicle.getLength(model)
+	end)
+	if okLength then
+		modelLength = num(modelLength)
+		if modelLength and modelLength > 0 then it.length = modelLength end
+	end
 	it.category = it.key and it.key:match("^([^/]+)/") or nil
 	local d = md.description
 	if d and d.name and d.name ~= "" then it.name = d.name end
