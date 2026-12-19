@@ -97,6 +97,7 @@
   <button data-tab="vehicles"><i class="ico" data-ico="veh_bus"></i><span data-i18n="tab_vehicles"></span></button>
   <button data-tab="lines"><i class="ico" data-ico="line"></i><span data-i18n="tab_lines"></span></button>
   <button data-tab="vehicle-needs"><i class="ico" data-ico="line"></i><span data-i18n="tab_vehicle_needs"></span></button>
+  <button data-tab="supply-chain"><i class="ico" data-ico="industry"></i><span data-i18n="tab_supply_chain"></span></button>
   <button data-tab="map"><i class="ico" data-ico="locate"></i><span data-i18n="tab_map"></span></button>
   <button data-tab="towns"><i class="ico" data-ico="town"></i><span data-i18n="tab_towns"></span></button>
   <button data-tab="industries"><i class="ico" data-ico="industry"></i><span data-i18n="tab_industries"></span></button>
@@ -209,6 +210,18 @@
       </div>
       <div class="card tablecard" data-panel="tram-needs-table" data-w="12">
         <table id="tram-needs-table" class="data"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------ supply chain -->
+  <section id="tab-supply-chain" class="tab">
+    <div class="toolbar"><span class="hint" data-i18n="supply_chain_hint"></span></div>
+    <div class="panels" data-layout="supply-chain">
+      <div class="card" data-panel="supply-chain-summary" data-w="12"><div id="supply-chain-summary" class="tram-needs-summary"></div></div>
+      <div class="card tablecard" data-panel="supply-chain-table" data-w="12">
+        <h2 data-i18n="supply_chain_title"></h2>
+        <table id="supply-chain-table" class="data"></table>
       </div>
     </div>
   </section>
