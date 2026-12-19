@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS vehicle_model (
     year_from      INTEGER,
     year_to        INTEGER,
     top_speed      INTEGER,                      -- km/h
+    length         REAL,                         -- metres, when exposed by model metadata
     power          REAL,                         -- kW (sum of the engines; ships: available power)
     effort         REAL,                         -- kN tractive effort (aircraft: thrust)
     engine         TEXT,                         -- STEAM / DIESEL / ELECTRIC / HELICOPTER...
