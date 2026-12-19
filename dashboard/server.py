@@ -1538,6 +1538,111 @@ def api_industries(q: dict) -> dict:
     return {"industries": inds}
 
 
+
+def api_supply_chain(q: dict) -> dict:
+    """Rank the first possible receivers for every output of producer-only industries.
+    The initial network plan uses straight-line map distance: a new save may not have any rail network yet.
+    Later stages can replace this with actual buildable rail-route distance and capacity-aware fallback routing."""
+    gid = _gid()
+    cargo_sid = one("""SELECT MAX(x.snapshot_id) sid FROM industry_cargo x
+                       JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?""", (gid,))
+    if not cargo_sid or not cargo_sid["sid"]:
+        return {"chains": [], "summary": {"producers": 0, "outputs": 0, "destinations": 0}}
+
+    cargo_rows = rows(f"""SELECT i.industry_id, i.name, i.x, i.y, ic.cargo_id, ic.direction,
+                                ic.produced_year, ic.max_prod_year, ic.shipped_year, ic.stock, ic.capacity,
+                                ic.consumed_year, ic.max_cons_year, ic.delivered_year
+                         FROM industry i JOIN industry_cargo ic ON ic.industry_id=i.industry_id
+                         WHERE i.game_id=?{_alive("industry", "i")}{_not_wh("i")}
+                           AND ic.snapshot_id=? AND i.x IS NOT NULL AND i.y IS NOT NULL""",
+                      (gid, cargo_sid["sid"]))
+
+    by_industry: dict[int, list] = {}
+    for row in cargo_rows:
+        by_industry.setdefault(row["industry_id"], []).append(row)
+
+    town_supply = rows(f"""SELECT ts.town_id, ts.cargo_id, ts.v1 AS supplied, ts.v2 AS needed,
+                                  t.name, t.x, t.y
+                           FROM town_supply ts JOIN town t ON t.game_id=? AND t.town_id=ts.town_id
+                           WHERE ts.land_use=0 AND ts.snapshot_id=(
+                             SELECT MAX(x.snapshot_id) FROM town_supply x
+                             JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})
+                             AND t.x IS NOT NULL AND t.y IS NOT NULL""", (gid,))
+    town_stock = rows(f"""SELECT town_id, cargo_id, stock, capacity FROM town_cargo
+                          WHERE snapshot_id=(SELECT MAX(x.snapshot_id) FROM town_cargo x
+                            JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})""")
+    town_stock_map = {(r["town_id"], r["cargo_id"]): r for r in town_stock}
+
+    industry_receivers: dict[int, list] = {}
+    for rows_for_industry in by_industry.values():
+        for r in rows_for_industry:
+            if r["direction"] == "in":
+                industry_receivers.setdefault(r["cargo_id"], []).append(r)
+
+    town_receivers: dict[int, list] = {}
+    for r in town_supply:
+        needed = float(r["needed"] or 0)
+        supplied = float(r["supplied"] or 0)
+        if needed > supplied:
+            stock = town_stock_map.get((r["town_id"], r["cargo_id"]), {})
+            town_receivers.setdefault(r["cargo_id"], []).append({
+                "target_kind": "town", "target_id": r["town_id"], "target_name": r["name"],
+                "target_x": r["x"], "target_y": r["y"], "target_need": needed,
+                "target_supplied": supplied, "target_demand": max(0.0, needed - supplied),
+                "target_stock": stock.get("stock"), "target_capacity": stock.get("capacity"),
+            })
+
+    cargo_names = {r["cargo_id"]: r["name"] for r in rows(
+        "SELECT cargo_id, name FROM cargo_type WHERE game_id=?", (gid,))}
+    chains = []
+    output_count = 0
+    destination_count = 0
+    for industry_id, items in by_industry.items():
+        outputs = [r for r in items if r["direction"] == "out"]
+        inputs = [r for r in items if r["direction"] == "in"]
+        # The first stage starts only at pure producers (e.g. farms), not processors.
+        if not outputs or inputs:
+            continue
+        source = items[0]
+        for output in outputs:
+            candidates = []
+            for target in industry_receivers.get(output["cargo_id"], []):
+                if target["industry_id"] == industry_id or target["x"] is None or target["y"] is None:
+                    continue
+                candidates.append({
+                    "target_kind": "industry", "target_id": target["industry_id"],
+                    "target_name": target["name"], "target_x": target["x"], "target_y": target["y"],
+                    "target_need": target["max_cons_year"], "target_supplied": target["delivered_year"],
+                    "target_demand": max(0, int(target["max_cons_year"] or 0) - int(target["delivered_year"] or 0)),
+                    "target_stock": target["stock"], "target_capacity": target["capacity"],
+                })
+            candidates.extend(town_receivers.get(output["cargo_id"], []))
+            for candidate in candidates:
+                candidate["distance_m"] = math.hypot(
+                    float(candidate["target_x"]) - float(source["x"]),
+                    float(candidate["target_y"]) - float(source["y"]))
+            candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
+            for rank, candidate in enumerate(candidates, 1):
+                candidate["priority"] = rank
+                candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
+            chains.append({
+                "source_id": industry_id, "source_name": source["name"],
+                "source_x": source["x"], "source_y": source["y"],
+                "cargo_id": output["cargo_id"], "cargo_name": cargo_names.get(output["cargo_id"], str(output["cargo_id"])),
+                "produced_year": output["produced_year"], "max_prod_year": output["max_prod_year"],
+                "shipped_year": output["shipped_year"], "source_stock": output["stock"],
+                "source_capacity": output["capacity"], "candidates": candidates,
+            })
+            output_count += 1
+            destination_count += len(candidates)
+
+    chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
+    return {"chains": chains, "summary": {
+        "producers": len({c["source_id"] for c in chains}),
+        "outputs": output_count, "destinations": destination_count,
+    }}
+
+
 def api_industry_history(q: dict) -> dict:
     """State and per-cargo yearly figures of one industry over the range (slow export, one row per ~30 s)."""
     iid = int(q["id"][0])
@@ -2945,7 +3050,7 @@ def api_diag(q: dict) -> dict:
 ROUTES = {
     "/api/overview": api_overview, "/api/vehicle_needs": api_vehicle_needs, "/api/cost": api_cost, "/api/finance": api_finance, "/api/journal": api_journal, "/api/alerts": api_alerts, "/api/lines": api_lines,
     "/api/line_history": api_line_history, "/api/vehicles": api_vehicles, "/api/fleet": api_fleet, "/api/vehicle_history": api_vehicle_history, "/api/towns": api_towns,
-    "/api/town_history": api_town_history, "/api/industries": api_industries, "/api/industry_history": api_industry_history, "/api/stations": api_stations,
+    "/api/town_history": api_town_history, "/api/industries": api_industries, "/api/supply_chain": api_supply_chain, "/api/industry_history": api_industry_history, "/api/stations": api_stations,
     "/api/station_history": api_station_history, "/api/depots": api_depots, "/api/map": api_map, "/api/map_cargo": api_map_cargo, "/api/geo": api_geo, "/api/heightmap": api_heightmap, "/api/line_paths": api_line_paths, "/api/distance": api_distance, "/api/travellings": api_travellings, "/api/diag": api_diag, "/api/views": api_views,
     "/api/games": api_games, "/api/music": api_music, "/api/models": api_models, "/api/line_finance": api_line_finance,
 }
