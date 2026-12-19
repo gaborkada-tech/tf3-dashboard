@@ -1561,13 +1561,33 @@ def api_supply_chain(q: dict) -> dict:
     for row in cargo_rows:
         by_industry.setdefault(row["industry_id"], []).append(row)
 
-    town_supply = rows(f"""SELECT ts.town_id, ts.cargo_id, ts.v1 AS supplied, ts.v2 AS needed,
-                                  t.name, t.x, t.y
-                           FROM town_supply ts JOIN town t ON t.game_id=? AND t.town_id=ts.town_id
-                           WHERE ts.land_use=0 AND ts.snapshot_id=(
-                             SELECT MAX(x.snapshot_id) FROM town_supply x
-                             JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})
-                             AND t.x IS NOT NULL AND t.y IS NOT NULL""", (gid,))
+    town_supply_sid = one(f"""SELECT MAX(x.snapshot_id) sid FROM town_supply x
+                                JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)}""")
+    town_supply_snapshot_id = town_supply_sid["sid"] if town_supply_sid else None
+    town_supply = rows("""SELECT ts.town_id, ts.cargo_id, ts.v1 AS supplied, ts.v2 AS needed,
+                                 t.name, t.x, t.y,
+                                 typeof(ts.town_id) AS town_id_sql_type,
+                                 typeof(ts.cargo_id) AS cargo_id_sql_type
+                          FROM town_supply ts JOIN town t ON t.game_id=? AND t.town_id=ts.town_id
+                          WHERE ts.land_use=0 AND ts.snapshot_id=?
+                            AND t.x IS NOT NULL AND t.y IS NOT NULL""",
+                       (gid, town_supply_snapshot_id))
+    # Diagnostic probe deliberately does not join the town table: this distinguishes
+    # a missing supply record from a town/game/coordinate join problem.
+    town_probe = rows("""SELECT ts.town_id, ts.cargo_id, ts.land_use, ts.v1 AS supplied,
+                                ts.v2 AS needed, ts.snapshot_id,
+                                typeof(ts.town_id) AS town_id_sql_type,
+                                typeof(ts.cargo_id) AS cargo_id_sql_type
+                         FROM town_supply ts
+                         WHERE ts.snapshot_id=? AND ts.town_id=189457 AND ts.cargo_id=9
+                         ORDER BY ts.land_use""", (town_supply_snapshot_id,))
+    town_probe_joined = rows("""SELECT ts.town_id, ts.cargo_id, t.game_id AS town_game_id,
+                                       t.name, t.x, t.y
+                                FROM town_supply ts JOIN town t
+                                  ON t.game_id=? AND t.town_id=ts.town_id
+                                WHERE ts.snapshot_id=? AND ts.land_use=0
+                                  AND ts.town_id=189457 AND ts.cargo_id=9""",
+                             (gid, town_supply_snapshot_id))
     town_stock = rows(f"""SELECT town_id, cargo_id, stock, capacity FROM town_cargo
                           WHERE snapshot_id=(SELECT MAX(x.snapshot_id) FROM town_cargo x
                             JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})""")
@@ -1600,6 +1620,17 @@ def api_supply_chain(q: dict) -> dict:
     chains = []
     output_count = 0
     destination_count = 0
+    supply_chain_diagnostics = {
+        "game_id": gid,
+        "industry_cargo_snapshot_id": cargo_sid["sid"],
+        "town_supply_snapshot_id": town_supply_snapshot_id,
+        "town_supply_joined_rows": len(town_supply),
+        "abasar_vegetable_raw_rows": town_probe,
+        "abasar_vegetable_joined_rows": town_probe_joined,
+        "town_receiver_counts_by_cargo": {
+            str(k): len(v) for k, v in town_receivers.items()
+        },
+    }
     for industry_id, items in by_industry.items():
         # An industry is a producer when it has an output cargo with positive annual
         # production capacity. Inputs do not disqualify it: farms, for example, may
@@ -1623,6 +1654,14 @@ def api_supply_chain(q: dict) -> dict:
                     "target_stock": target["stock"], "target_capacity": target["capacity"],
                 })
             # Town receiver dictionaries are shared between producer chains; copy them before\n            # attaching source-specific distance and priority fields.\n            candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
+            if industry_id == 64879 and cargo_id == 9:
+                supply_chain_diagnostics["abasar_farm_vegetable"] = {
+                    "output_cargo_id": output["cargo_id"],
+                    "output_cargo_id_python_type": type(output["cargo_id"]).__name__,
+                    "normalized_cargo_id": cargo_id,
+                    "town_receiver_count_for_cargo": len(town_receivers.get(cargo_id, [])),
+                    "candidate_count_before_sort": len(candidates),
+                }
             for candidate in candidates:
                 candidate["distance_m"] = math.hypot(
                     float(candidate["target_x"]) - float(source["x"]),
@@ -1646,7 +1685,7 @@ def api_supply_chain(q: dict) -> dict:
     return {"chains": chains, "summary": {
         "producers": len({c["source_id"] for c in chains}),
         "outputs": output_count, "destinations": destination_count,
-    }}
+    }, "diagnostics": supply_chain_diagnostics}
 
 
 def api_industry_history(q: dict) -> dict:
