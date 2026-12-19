@@ -1617,6 +1617,76 @@ def api_supply_chain(q: dict) -> dict:
 
     cargo_names = {r["cargo_id"]: r["name"] for r in rows(
         "SELECT cargo_id, name FROM cargo_type WHERE game_id=?", (gid,))}
+    # Build a catalogue of purchasable rail models for the current game year.
+    year_row = one("SELECT year FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (gid,))
+    game_year = year_row["year"] if year_row else None
+    rail_models = rows("""SELECT model_id, key, name, carrier, category, year_from, year_to,
+                                 top_speed, length, power, effort, weight_empty, capacity, capacities
+                          FROM vehicle_model
+                          WHERE game_id=? AND carrier='RAIL'
+                            AND category IN ('train', 'waggon')""", (gid,))
+    eligible = []
+    for model in rail_models:
+        if game_year is not None:
+            if model["year_from"] is not None and int(model["year_from"]) > int(game_year):
+                continue
+            if model["year_to"] is not None and int(model["year_to"]) < int(game_year):
+                continue
+        try:
+            model["length"] = float(model["length"]) if model["length"] is not None else None
+        except (TypeError, ValueError):
+            model["length"] = None
+        if not model["length"] or model["length"] <= 0:
+            continue
+        if model.get("category") == "waggon":
+            try:
+                caps = json.loads(model.get("capacities") or "{}")
+                model["_cargo_caps"] = {str(k): int(v) for k, v in caps.items() if int(v) > 0}
+            except (TypeError, ValueError, AttributeError):
+                model["_cargo_caps"] = {}
+        eligible.append(model)
+
+    locomotives = [m for m in eligible if m["category"] == "train"]
+    wagons = [m for m in eligible if m["category"] == "waggon"]
+
+    def recommend_consist(cargo_id: int) -> dict:
+        """Fastest compatible wagon and strongest eligible locomotive, below 320 m."""
+        engines = sorted(locomotives, key=lambda m: (
+            float(m.get("effort") or 0), float(m.get("power") or 0),
+            float(m.get("top_speed") or 0)), reverse=True)
+        compatible = [m for m in wagons if int(m["_cargo_caps"].get(str(cargo_id), 0)) > 0]
+        if not engines or not compatible:
+            return {"status": "unavailable",
+                    "reason": "no_eligible_locomotive" if not engines else "no_compatible_wagon"}
+        engine = engines[0]
+        compatible.sort(key=lambda m: (
+            float(m.get("top_speed") or 0),
+            int(m["_cargo_caps"].get(str(cargo_id), 0)) / float(m["length"]),
+            int(m["_cargo_caps"].get(str(cargo_id), 0))), reverse=True)
+        wagon = compatible[0]
+        remaining = 319.999 - float(engine["length"])
+        count = int(math.floor(remaining / float(wagon["length"])))
+        if count < 1:
+            return {"status": "unavailable", "reason": "no_wagon_fits_length",
+                    "locomotive": engine["name"], "locomotive_length": engine["length"]}
+        wagon_capacity = int(wagon["_cargo_caps"][str(cargo_id)])
+        total_length = float(engine["length"]) + count * float(wagon["length"])
+        return {
+            "status": "recommended", "year": game_year,
+            "locomotive": {"model_id": engine["model_id"], "name": engine["name"],
+                           "key": engine["key"], "length": engine["length"],
+                           "top_speed": engine["top_speed"], "power": engine["power"],
+                           "effort": engine["effort"]},
+            "wagon": {"model_id": wagon["model_id"], "name": wagon["name"],
+                      "key": wagon["key"], "length": wagon["length"],
+                      "top_speed": wagon["top_speed"], "capacity": wagon_capacity},
+            "wagon_count": count, "total_length": round(total_length, 2),
+            "total_capacity": count * wagon_capacity,
+            "consist_speed": min(float(engine.get("top_speed") or 0),
+                                 float(wagon.get("top_speed") or 0)) or None,
+            "length_limit": 320,
+        }
+
     chains = []
     output_count = 0
     destination_count = 0
@@ -1668,6 +1738,7 @@ def api_supply_chain(q: dict) -> dict:
                 candidate["distance_m"] = math.hypot(
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
+                candidate["train_consist"] = recommend_consist(cargo_id)
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
