@@ -661,6 +661,8 @@ local function catalogueItem(id, resName)
 	if not tv then return nil end
 	local lv = md.landVehicle or md.waterVehicle or md.airVehicle
 	local it = { id = id, key = modelKey(id), carrier = enumName("Carrier", CARRIERS, tv.carrier) }
+	-- Length in metres, when exposed by vehicle metadata; needed for safe consist sizing.
+	it.length = num(tv.length) or num(lv and lv.length) or num(md.railVehicle and md.railVehicle.length)
 	it.category = it.key and it.key:match("^([^/]+)/") or nil
 	local d = md.description
 	if d and d.name and d.name ~= "" then it.name = d.name end
