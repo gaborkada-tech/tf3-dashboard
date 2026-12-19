@@ -1653,7 +1653,9 @@ def api_supply_chain(q: dict) -> dict:
                     "target_demand": max(0, int(target["max_cons_year"] or 0) - int(target["delivered_year"] or 0)),
                     "target_stock": target["stock"], "target_capacity": target["capacity"],
                 })
-            # Town receiver dictionaries are shared between producer chains; copy them before\n            # attaching source-specific distance and priority fields.\n            candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
+            # Town receiver dictionaries are shared between producer chains; copy them before
+            # attaching source-specific distance and priority fields.
+            candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
             if industry_id == 64879 and cargo_id == 9:
                 supply_chain_diagnostics["abasar_farm_vegetable"] = {
                     "output_cargo_id": output["cargo_id"],
