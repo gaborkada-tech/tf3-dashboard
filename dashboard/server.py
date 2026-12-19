@@ -1658,17 +1658,18 @@ def api_supply_chain(q: dict) -> dict:
         if not engines or not compatible:
             return {"status": "unavailable",
                     "reason": "no_eligible_locomotive" if not engines else "no_compatible_wagon"}
-        engine = engines[0]
         compatible.sort(key=lambda m: (
             float(m.get("top_speed") or 0),
             int(m["_cargo_caps"].get(str(cargo_id), 0)) / float(m["length"]),
             int(m["_cargo_caps"].get(str(cargo_id), 0))), reverse=True)
         wagon = compatible[0]
+        # Prefer the strongest engine that still leaves room for at least one selected wagon.
+        engine = next((m for m in engines
+                       if float(m["length"]) + float(wagon["length"]) < 320), None)
+        if engine is None:
+            return {"status": "unavailable", "reason": "no_wagon_fits_length"}
         remaining = 319.999 - float(engine["length"])
         count = int(math.floor(remaining / float(wagon["length"])))
-        if count < 1:
-            return {"status": "unavailable", "reason": "no_wagon_fits_length",
-                    "locomotive": engine["name"], "locomotive_length": engine["length"]}
         wagon_capacity = int(wagon["_cargo_caps"][str(cargo_id)])
         total_length = float(engine["length"]) + count * float(wagon["length"])
         return {
