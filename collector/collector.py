@@ -99,6 +99,27 @@ def clean_enum(v: Any) -> Any:
     return v
 
 
+def normalize_capacities(value: Any) -> dict[str, int] | None:
+    """Normalize the mod's per-cargo capacity map for JSON storage.
+
+    Lua table keys may be strings (for example ["17"]) or integers. Store
+    cargo IDs consistently as strings and ignore malformed entries.
+    """
+    if not isinstance(value, dict):
+        return None
+    normalized: dict[str, int] = {}
+    for cargo_id, capacity in value.items():
+        try:
+            key = str(int(cargo_id))
+            amount = int(capacity)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if amount < 0:
+            continue
+        normalized[key] = amount
+    return normalized or None
+
+
 def hz_to_headway(hz: Any) -> float | None:
     """Game reports line frequency in Hz (departures per second); store seconds between departures."""
     try:
