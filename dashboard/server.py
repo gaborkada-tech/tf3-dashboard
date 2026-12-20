@@ -1985,7 +1985,32 @@ def api_supply_chain(q: dict) -> dict:
                 candidate["distance_m"] = math.hypot(
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
-                candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
+                if candidate["target_kind"] == "industry":
+                    # An initial industry-bound train carries one stock transfer:
+                    # never more than the source currently holds or the receiver
+                    # can store in its currently free warehouse capacity.
+                    try:
+                        source_stock = max(0.0, float(output.get("stock")))
+                        target_stock = max(0.0, float(candidate.get("target_stock")))
+                        target_capacity = max(0.0, float(candidate.get("target_capacity")))
+                    except (TypeError, ValueError):
+                        source_stock = target_stock = target_capacity = None
+                    if source_stock is None or target_stock is None or target_capacity is None:
+                        candidate["initial_load"] = None
+                        candidate["train_consist"] = {
+                            "status": "unavailable", "reason": "stock_data_unavailable"}
+                    else:
+                        free_target_capacity = max(0.0, target_capacity - target_stock)
+                        initial_load = min(source_stock, free_target_capacity)
+                        candidate["initial_load"] = round(initial_load, 2)
+                        candidate["train_consist"] = (
+                            recommend_consist(cargo_id, initial_load)
+                            if initial_load > 0 else
+                            {"status": "unavailable", "reason": "no_transferable_stock"})
+                else:
+                    # City-bound consists retain the existing demand-based sizing.
+                    candidate["initial_load"] = candidate.get("target_demand")
+                    candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
 
             # Identify assigned routes before allocating the producer's remaining output.
