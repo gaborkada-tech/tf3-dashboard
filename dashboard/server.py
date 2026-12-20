@@ -1816,12 +1816,12 @@ def api_supply_chain(q: dict) -> dict:
             source_stock = int(source_stock) if source_stock is not None else None
         except (TypeError, ValueError):
             source_stock = None
-        source_positions = [i for i, st in enumerate(stops)
+        source_positions = [st["stop_index"] for st in stops
                             if source_stock is not None and source_stock in st["stock_ids"]]
         if not source_positions:
             return False
         if candidate.get("target_kind") == "town":
-            target_positions = [i for i, st in enumerate(stops)
+            target_positions = [st["stop_index"] for st in stops
                                 if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])]
         else:
             target_stock = industry_stock.get(candidate.get("target_id"))
@@ -1829,7 +1829,7 @@ def api_supply_chain(q: dict) -> dict:
                 target_stock = int(target_stock) if target_stock is not None else None
             except (TypeError, ValueError):
                 target_stock = None
-            target_positions = [i for i, st in enumerate(stops)
+            target_positions = [st["stop_index"] for st in stops
                                 if target_stock is not None and target_stock in st["stock_ids"]]
         return any(a != b for a in source_positions for b in target_positions)
 
