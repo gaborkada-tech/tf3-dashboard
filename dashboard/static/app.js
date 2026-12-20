@@ -3805,8 +3805,38 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     $("#supply-chain-summary").innerHTML = [
       ["buy", t("supply_chain_producers", { n: sum.producers || 0 })],
       ["buy", t("supply_chain_outputs", { n: sum.outputs || 0 })],
-      ["ok", t("supply_chain_destinations", { n: sum.destinations || 0 })]
+      ["ok", t("supply_chain_destinations", { n: sum.destinations || 0 })],
+      ["ok", t("supply_chain_active_count", { n: sum.active_routes || 0 })]
     ].map(([kind, label]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span></div>`).join("");
+    const active = d.active_routes || [];
+    renderTable($("#supply-chain-active-table"), [
+      { key: "line_name", label: t("supply_chain_line"), icon: "line", sticky: true,
+        render: x => `${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small>` },
+      { key: "source_name", label: t("supply_chain_source"), icon: "industry" },
+      { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
+      { key: "target_name", label: t("supply_chain_target"), icon: "industry" },
+      { key: "max_frequency_s", label: t("supply_chain_turnaround"), num: true,
+        render: x => x.max_frequency_s == null ? "–" : `${num(x.max_frequency_s, 1)} s` },
+      { key: "actual_capacity", label: t("supply_chain_capacity"), num: true,
+        render: x => `${num(x.actual_capacity || 0, 1)} ${esc(x.cargo_name)}` },
+      { key: "required_per_turn", label: t("supply_chain_required_turn"), num: true,
+        render: x => x.required_per_turn == null ? "–" : `${num(x.required_per_turn, 1)} ${esc(x.cargo_name)}` },
+      { key: "adjustment", label: t("supply_chain_adjustment"),
+        render: x => {
+          const a = x.adjustment || {};
+          if (!x.delivery_observed) return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
+          if (a.status === "increase") return `<span class="chip warn">${esc(t("supply_chain_increase"))}</span>`;
+          if (a.status === "decrease") return `<span class="chip warn">${esc(t("supply_chain_decrease"))}</span>`;
+          if (a.status === "ok") return `<span class="chip ok">${esc(t("supply_chain_capacity_ok"))}</span>`;
+          return `<span class="muted">${esc(t("supply_chain_insufficient_data"))}</span>`;
+        } },
+      { key: "suggested_consist", label: t("supply_chain_suggested_consist"),
+        render: x => {
+          const c = x.adjustment && x.adjustment.suggested_consist;
+          if (!c || c.status !== "recommended" || !["increase", "decrease"].includes(x.adjustment.status)) return "–";
+          return `<b>${esc(c.locomotive.name || "–")}'}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`;
+        } }
+    ], active, { defaultSort: "line_name", defaultAsc: true });
     const flat = [];
     chains.forEach(c => {
       if (!c.candidates.length) {
