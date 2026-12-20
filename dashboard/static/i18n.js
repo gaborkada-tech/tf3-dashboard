@@ -66,6 +66,7 @@ window.I18N = {
     supply_chain_production: "Produced / max per year",
     supply_chain_demand: "Unmet demand / consumption",
     supply_chain_train_consist: "Suggested train (under 320 m)",
+    supply_chain_initial_load: "Initial load",
     supply_chain_no_consist: "No eligible locomotive / compatible wagon",
     supply_chain_no_target: "No compatible receiver found",
     supply_chain_empty: "No producer-only industries found",
