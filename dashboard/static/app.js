@@ -1138,6 +1138,25 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
     bindActions(table);
+
+    const freight = d.freight_adjustments || [];
+    const freightTable = $("#freight-adjustments-table");
+    if (freightTable) {
+      if (!freight.length) {
+        freightTable.innerHTML = `<tbody><tr><td class="muted">${esc(t("freight_adjustments_empty"))}</td></tr></tbody>`;
+      } else {
+        const headers = ["supply_chain_line", "supply_chain_source", "supply_chain_cargo", "supply_chain_target", "supply_chain_capacity", "supply_chain_required_turn", "supply_chain_adjustment", "supply_chain_suggested_consist"];
+        freightTable.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${freight.map(x => {
+          const a = x.adjustment || {}, c = a.suggested_consist || {};
+          const status = a.status === "increase" ? t("supply_chain_increase") : t("supply_chain_decrease");
+          const consist = c.status === "recommended"
+            ? `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
+            : "–";
+          return `<tr><td>${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small> <button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.line_id}" title="${esc(t("act_focus"))}">${ico("camera", "sm")}</button></td><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${num(x.actual_capacity || 0, 1)}</td><td class="num">${x.required_per_turn == null ? "–" : num(x.required_per_turn, 1)}</td><td><span class="tram-advice warn">${esc(status)}</span></td><td>${consist}</td></tr>`;
+        }).join("")}</tbody>`;
+        bindActions(freightTable);
+      }
+    }
   }
 
 
