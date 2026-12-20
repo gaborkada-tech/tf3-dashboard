@@ -1777,14 +1777,25 @@ def api_supply_chain(q: dict) -> dict:
             vehicle_capacity = float(vehicle.get("capacity") or 0)
         except (TypeError, ValueError):
             vehicle_capacity = 0.0
+        valid_caps = {}
         for key, value in (vehicle_caps.items() if isinstance(vehicle_caps, dict) else []):
             try:
                 cargo_key, compatible_capacity = int(key), float(value)
             except (TypeError, ValueError):
                 continue
             if compatible_capacity > 0:
+                valid_caps[cargo_key] = compatible_capacity
+        if valid_caps:
+            for cargo_key in valid_caps:
                 by_cargo = line_cargo_map.setdefault(lid, {})
-                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (vehicle_capacity if vehicle_capacity > 0 else compatible_capacity)
+                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (
+                    vehicle_capacity if vehicle_capacity > 0 else valid_caps[cargo_key])
+        elif vehicle_capacity > 0:
+            # Some game/mod exports provide the consist's total capacity but omit the
+            # per-cargo map. The route itself is already matched to a specific cargo,
+            # so use this total only as a fallback when no compatibility map exists.
+            by_cargo = line_cargo_map.setdefault(lid, {})
+            by_cargo[-1] = by_cargo.get(-1, 0.0) + vehicle_capacity
     line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
                          FROM line_stop ls JOIN station s ON s.game_id=?
                            AND (s.station_group=ls.station_group OR s.station_id=ls.station)
@@ -1833,16 +1844,63 @@ def api_supply_chain(q: dict) -> dict:
                                 if target_stock is not None and target_stock in st["stock_ids"]]
         return any(a != b for a in source_positions for b in target_positions)
 
+    def line_delivery_observed(line_id: int, cargo_id: int, candidate: dict) -> bool:
+        """Detect a line-specific unload: onboard cargo decreases at the matched receiver stop.
+
+        cargo_total is a cargo-quality sample count, not a delivery counter. Looking at
+        the vehicle history avoids treating that field as proof of delivery.
+        """
+        stops = stops_by_line.get(line_id, [])
+        if candidate.get("target_kind") == "town":
+            target_positions = {st["stop_index"] for st in stops
+                                if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])}
+        else:
+            target_stock = industry_stock.get(candidate.get("target_id"))
+            try:
+                target_stock = int(target_stock) if target_stock is not None else None
+            except (TypeError, ValueError):
+                target_stock = None
+            target_positions = {st["stop_index"] for st in stops
+                                if target_stock is not None and target_stock in st["stock_ids"]}
+        if not target_positions:
+            return False
+        vehicle_ids = [v["vehicle_id"] for v in active_vehicles
+                       if v.get("line_id") == line_id and str(v.get("carrier") or "").upper() == "RAIL"]
+        if not vehicle_ids:
+            return False
+        placeholders = ",".join("?" for _ in vehicle_ids)
+        history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id
+                           FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
+                           WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
+                           ORDER BY vs.vehicle_id, vs.snapshot_id""", (gid, *vehicle_ids))
+        previous = {}
+        cargo_key = str(int(cargo_id))
+        for state in history:
+            try:
+                cargo = json.loads(state.get("cargo") or "{}")
+                current = float(cargo.get(cargo_key, 0) or 0) if isinstance(cargo, dict) else 0.0
+            except (TypeError, ValueError):
+                current = 0.0
+            vid = state["vehicle_id"]
+            prior = previous.get(vid)
+            if (prior is not None and state.get("stop_index") in target_positions
+                    and prior > current):
+                return True
+            previous[vid] = current
+        return False
+
     def make_active_route(source: dict, output: dict, candidate: dict, line: dict) -> dict:
         lid = line["line_id"]
-        actual_capacity = float(line_cargo_map.get(lid, {}).get(int(output["cargo_id"]), 0) or 0)
-        max_frequency = line.get("max_frequency")  # collector stores this as seconds per complete line cycle
+        cargo_id = int(output["cargo_id"])
+        cargo_capacity = line_cargo_map.get(lid, {})
+        actual_capacity = float(cargo_capacity.get(cargo_id, cargo_capacity.get(-1, 0)) or 0)
+        max_frequency = line.get("max_frequency")  # collector stores seconds between departures
         annual_source = float(output.get("max_prod_year") or 0)
         annual_target = float(candidate.get("target_need") or 0)
         annual_flow = min(v for v in (annual_source, annual_target) if v > 0) if annual_source > 0 and annual_target > 0 else max(annual_source, annual_target)
         required_per_turn = (annual_flow * float(max_frequency) / (GAME_YEAR_MS / 1000.0)
                              if max_frequency and float(max_frequency) > 0 else None)
-        delivery_observed = bool(line.get("cargo_total") or 0)
+        delivery_observed = line_delivery_observed(lid, cargo_id, candidate)
         adjustment = {"status": "waiting_for_first_delivery"}
         if delivery_observed and required_per_turn is not None and required_per_turn > 0 and actual_capacity > 0:
             suggested = recommend_consist(int(output["cargo_id"]), required_per_turn, cover_demand=True)
@@ -1863,6 +1921,7 @@ def api_supply_chain(q: dict) -> dict:
             "max_frequency_s": max_frequency, "annual_flow": annual_flow,
             "required_per_turn": round(required_per_turn, 2) if required_per_turn is not None else None,
             "actual_capacity": round(actual_capacity, 2), "delivery_observed": delivery_observed,
+            "delivery_detection": "vehicle_cargo_decreased_at_receiver_stop",
             "adjustment": adjustment,
         }
 
