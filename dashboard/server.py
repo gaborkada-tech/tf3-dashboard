@@ -1231,7 +1231,15 @@ def api_vehicle_needs(q: dict) -> dict:
             })
     result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "shrink": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
-    return {"lines": result, "summary": summary, "empty": False}
+    # Freight consist changes are surfaced here as well as on the Supply Chain tab.
+    # The helper is defined later in this module but is available when requests execute.
+    supply = api_supply_chain(q)
+    freight_adjustments = [
+        route for route in (supply.get("active_routes") or [])
+        if (route.get("adjustment") or {}).get("status") in ("increase", "decrease")
+    ]
+    return {"lines": result, "summary": summary, "empty": False,
+            "freight_adjustments": freight_adjustments}
 
 def api_line_history(q: dict) -> dict:
     lid = int(q["id"][0])
@@ -1878,24 +1886,43 @@ def api_supply_chain(q: dict) -> dict:
         if not vehicle_ids:
             return False
         placeholders = ",".join("?" for _ in vehicle_ids)
-        history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id
+        history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id,
+                                  vs.state, vs.speed_ms
                            FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
                            WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
-                           ORDER BY vs.vehicle_id, vs.snapshot_id""", (gid, *vehicle_ids))
-        previous = {}
+                           ORDER BY vs.snapshot_id, vs.vehicle_id""", (gid, *vehicle_ids))
+        # Treat the consist as one train: cargo may be distributed over several wagons.
+        # A delivery is confirmed only after the whole consist is empty at the receiver,
+        # and a later snapshot shows it has departed (moving, EN_ROUTE).
         cargo_key = str(int(cargo_id))
+        by_snapshot: dict[int, list] = {}
         for state in history:
-            try:
-                cargo = json.loads(state.get("cargo") or "{}")
-                current = float(cargo.get(cargo_key, 0) or 0) if isinstance(cargo, dict) else 0.0
-            except (TypeError, ValueError):
-                current = 0.0
-            vid = state["vehicle_id"]
-            prior = previous.get(vid)
-            if (prior is not None and state.get("stop_index") in target_positions
-                    and prior > current):
+            by_snapshot.setdefault(int(state["snapshot_id"]), []).append(state)
+        previous_total = None
+        empty_after_unload = False
+        for snapshot_id in sorted(by_snapshot):
+            states = by_snapshot[snapshot_id]
+            # Do not interpret a partial vehicle snapshot as an empty train.
+            if len({int(x["vehicle_id"]) for x in states}) != len(set(vehicle_ids)):
+                continue
+            total = 0.0
+            for state in states:
+                try:
+                    cargo = json.loads(state.get("cargo") or "{}")
+                    total += float(cargo.get(cargo_key, 0) or 0) if isinstance(cargo, dict) else 0.0
+                except (TypeError, ValueError):
+                    continue
+            at_receiver = any(x.get("stop_index") in target_positions for x in states)
+            if at_receiver and previous_total is not None and previous_total > 0 and total <= 0:
+                empty_after_unload = True
+            elif empty_after_unload and total > 0:
+                # The train was loaded again before the departure state was captured.
+                empty_after_unload = False
+            if empty_after_unload and total <= 0 and any(
+                    str(x.get("state") or "").upper() == "EN_ROUTE"
+                    and float(x.get("speed_ms") or 0) > 0 for x in states):
                 return True
-            previous[vid] = current
+            previous_total = total
         return False
 
     def make_active_route(source: dict, output: dict, candidate: dict, line: dict) -> dict:
