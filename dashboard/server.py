@@ -1745,8 +1745,6 @@ def api_supply_chain(q: dict) -> dict:
     # A rail line becomes an active supply route as soon as at least one rail vehicle is assigned.
     # Match the line's ordered stops to the source and receiver using station catchments/town IDs,
     # and verify that the line is configured for this cargo.
-    latest_sid_row = one("SELECT MAX(snapshot_id) sid FROM snapshot WHERE game_id=?", (gid,)) or {}
-    latest_sid = latest_sid_row.get("sid")
     active_lines = rows("""SELECT l.line_id, l.name, ls.max_frequency, ls.cargo_total
                           FROM line l JOIN line_state ls ON ls.line_id=l.line_id
                             AND ls.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_state x
@@ -1813,6 +1811,10 @@ def api_supply_chain(q: dict) -> dict:
     def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
         stops = stops_by_line.get(line_id, [])
         source_stock = industry_stock.get(source_id)
+        try:
+            source_stock = int(source_stock) if source_stock is not None else None
+        except (TypeError, ValueError):
+            source_stock = None
         source_positions = [i for i, st in enumerate(stops)
                             if source_stock is not None and source_stock in st["stock_ids"]]
         if not source_positions:
@@ -1822,6 +1824,10 @@ def api_supply_chain(q: dict) -> dict:
                                 if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])]
         else:
             target_stock = industry_stock.get(candidate.get("target_id"))
+            try:
+                target_stock = int(target_stock) if target_stock is not None else None
+            except (TypeError, ValueError):
+                target_stock = None
             target_positions = [i for i, st in enumerate(stops)
                                 if target_stock is not None and target_stock in st["stock_ids"]]
         return any(a != b for a in source_positions for b in target_positions)
