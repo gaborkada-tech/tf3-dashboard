@@ -1659,14 +1659,27 @@ def api_supply_chain(q: dict) -> dict:
         engines = sorted(locomotives, key=lambda m: (
             float(m.get("power") or 0), float(m.get("top_speed") or 0),
             float(m.get("effort") or 0)), reverse=True)
-        compatible = [m for m in wagons if int(m["_cargo_caps"].get(str(cargo_id), 0)) > 0]
+        # A chain serves one cargo type per consist. The per-cargo values in
+        # capacities describe the split when the wagon carries multiple cargo
+        # types at once; for a single-cargo train, use the wagon's full capacity.
+        compatible = []
+        for model in wagons:
+            cargo_capacity = int(model["_cargo_caps"].get(str(cargo_id), 0))
+            if cargo_capacity <= 0:
+                continue
+            try:
+                total_capacity = int(model.get("capacity") or 0)
+            except (TypeError, ValueError):
+                total_capacity = 0
+            model["_single_cargo_capacity"] = total_capacity if total_capacity > 0 else cargo_capacity
+            compatible.append(model)
         if not engines or not compatible:
             return {"status": "unavailable",
                     "reason": "no_eligible_locomotive" if not engines else "no_compatible_wagon"}
         compatible.sort(key=lambda m: (
             float(m.get("top_speed") or 0),
-            int(m["_cargo_caps"].get(str(cargo_id), 0)) / float(m["length"]),
-            int(m["_cargo_caps"].get(str(cargo_id), 0))), reverse=True)
+            int(m["_single_cargo_capacity"]) / float(m["length"]),
+            int(m["_single_cargo_capacity"])), reverse=True)
         wagon = compatible[0]
         # Prefer the strongest engine that still leaves room for at least one selected wagon.
         engine = next((m for m in engines
@@ -1675,7 +1688,7 @@ def api_supply_chain(q: dict) -> dict:
             return {"status": "unavailable", "reason": "no_wagon_fits_length"}
         remaining = 319.999 - float(engine["length"])
         count = int(math.floor(remaining / float(wagon["length"])))
-        wagon_capacity = int(wagon["_cargo_caps"][str(cargo_id)])
+        wagon_capacity = int(wagon["_single_cargo_capacity"])
         total_length = float(engine["length"]) + count * float(wagon["length"])
         return {
             "status": "recommended", "year": game_year,
