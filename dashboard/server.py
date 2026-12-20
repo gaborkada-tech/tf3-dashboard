@@ -1790,10 +1790,10 @@ def api_supply_chain(q: dict) -> dict:
                 by_cargo = line_cargo_map.setdefault(lid, {})
                 by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (
                     vehicle_capacity if vehicle_capacity > 0 else valid_caps[cargo_key])
-        elif vehicle_capacity > 0:
-            # Some game/mod exports provide the consist's total capacity but omit the
-            # per-cargo map. The route itself is already matched to a specific cargo,
-            # so use this total only as a fallback when no compatibility map exists.
+        if vehicle_capacity > 0:
+            # Keep the exported whole-consist capacity as a fallback. The route has
+            # already been matched by source, receiver and cargo; this also covers
+            # stale/incomplete per-cargo maps in older vehicle exports.
             by_cargo = line_cargo_map.setdefault(lid, {})
             by_cargo[-1] = by_cargo.get(-1, 0.0) + vehicle_capacity
     line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
