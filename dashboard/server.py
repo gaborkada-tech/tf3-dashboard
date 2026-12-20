@@ -1829,7 +1829,7 @@ def api_supply_chain(q: dict) -> dict:
             source_stock = int(source_stock) if source_stock is not None else None
         except (TypeError, ValueError):
             source_stock = None
-        source_name = next((r["name"] for r in inds if r["industry_id"] == source_id), "") or ""
+        source_name = next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or ""
         source_name_norm = source_name.casefold().strip()
         source_positions = [st["stop_index"] for st in stops
                             if (source_stock is not None and source_stock in st["stock_ids"])
