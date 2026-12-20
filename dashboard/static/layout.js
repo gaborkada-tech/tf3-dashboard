@@ -214,6 +214,19 @@
     // measuring needs a visible container (hidden tab = zero heights): first placement waits for the tab to show
     if (!container.offsetParent && !(store[tabOf(container)] && store[tabOf(container)].v === 2)) return;
     const st = stateOf(container);
+    // One-time migration: place the freight capacity panel first in existing Vehicle needs layouts.
+    // Keep later user-driven layout edits intact.
+    if (tabOf(container) === "vehicle-needs" && !st.freightTopApplied) {
+      const its = items(st, container);
+      const freight = its.find(it => it.id === "freight-adjustments");
+      if (freight) {
+        freight.x = 0; freight.y = 0; freight.w = COLS; freight.h = 16;
+        resolve(its, freight);
+        commit(st, its);
+      }
+      st.freightTopApplied = true;
+      save();
+    }
     container.classList.add("placed");
     compact(items(st, container)).forEach(it => Object.assign(st.panels[it.id], { y: it.y }));
     cardsOf(container).forEach(c => {
