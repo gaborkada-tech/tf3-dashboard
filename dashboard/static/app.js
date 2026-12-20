@@ -1085,12 +1085,17 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   async function renderVehicleNeeds() {
     const d = await api("/api/vehicle_needs");
     const lines = d.lines || [], sum = d.summary || { buy: 0, sell: 0, expand: 0, ok: 0 };
+    const freight = d.freight_adjustments || [];
+    const freightIncrease = freight.filter(x => (x.adjustment || {}).status === "increase").length;
+    const freightDecrease = freight.filter(x => (x.adjustment || {}).status === "decrease").length;
     $("#tram-needs-summary").innerHTML = [
       ["buy", t("tram_buy_count"), sum.buy || 0],
       ["sell", t("tram_sell_count"), sum.sell || 0],
       ["buy", t("tram_expand_count"), sum.expand || 0],
       ["sell", "Kocsicsökkentés", sum.shrink || 0],
-      ["ok", t("tram_ok_count"), sum.ok || 0]
+      ["ok", t("tram_ok_count"), sum.ok || 0],
+      ["buy", t("freight_adjustments_increase_count"), freightIncrease],
+      ["sell", t("freight_adjustments_decrease_count"), freightDecrease]
     ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
 
     const table = $("#tram-needs-table");
@@ -1139,17 +1144,6 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     }).join("")}</tbody>`;
     bindActions(table);
 
-    const freight = d.freight_adjustments || [];
-    const freightSummary = $("#freight-adjustments-summary");
-    if (freightSummary) {
-      const increase = freight.filter(x => (x.adjustment || {}).status === "increase").length;
-      const decrease = freight.filter(x => (x.adjustment || {}).status === "decrease").length;
-      freightSummary.innerHTML = [
-        ["buy", t("freight_adjustments_increase_count"), increase],
-        ["sell", t("freight_adjustments_decrease_count"), decrease],
-        ["ok", t("freight_adjustments_total_count"), freight.length]
-      ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
-    }
     const freightTable = $("#freight-adjustments-table");
     if (freightTable) {
       if (!freight.length) {
