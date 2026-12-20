@@ -1140,6 +1140,16 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     bindActions(table);
 
     const freight = d.freight_adjustments || [];
+    const freightSummary = $("#freight-adjustments-summary");
+    if (freightSummary) {
+      const increase = freight.filter(x => (x.adjustment || {}).status === "increase").length;
+      const decrease = freight.filter(x => (x.adjustment || {}).status === "decrease").length;
+      freightSummary.innerHTML = [
+        ["buy", t("freight_adjustments_increase_count"), increase],
+        ["sell", t("freight_adjustments_decrease_count"), decrease],
+        ["ok", t("freight_adjustments_total_count"), freight.length]
+      ].map(([kind, label, n]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span><strong>${int(n)}</strong></div>`).join("");
+    }
     const freightTable = $("#freight-adjustments-table");
     if (freightTable) {
       if (!freight.length) {
