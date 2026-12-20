@@ -1898,7 +1898,8 @@ def api_supply_chain(q: dict) -> dict:
         by_snapshot: dict[int, list] = {}
         for state in history:
             by_snapshot.setdefault(int(state["snapshot_id"]), []).append(state)
-        previous_total = None
+        loaded_cargo_seen = False
+        receiver_seen_after_loading = False
         empty_after_unload = False
         for snapshot_id in sorted(by_snapshot):
             states = by_snapshot[snapshot_id]
@@ -1913,16 +1914,29 @@ def api_supply_chain(q: dict) -> dict:
                 except (TypeError, ValueError):
                     continue
             at_receiver = any(x.get("stop_index") in target_positions for x in states)
-            if at_receiver and previous_total is not None and previous_total > 0 and total <= 0:
+
+            # stop_index can advance as the train leaves a stop, while the cargo-zero
+            # sample may only arrive in the next export cycle. Remember that the train
+            # carried this cargo and subsequently visited the receiver; do not require
+            # the zero-cargo sample itself to still have the receiver's stop_index.
+            if total > 0:
+                if empty_after_unload:
+                    # A new load means the previous delivery/departure sequence ended.
+                    receiver_seen_after_loading = False
+                    empty_after_unload = False
+                loaded_cargo_seen = True
+                if at_receiver:
+                    receiver_seen_after_loading = True
+            elif loaded_cargo_seen and at_receiver:
+                # Also covers a delivery that completed between two sampled snapshots.
+                receiver_seen_after_loading = True
+
+            if receiver_seen_after_loading and total <= 0:
                 empty_after_unload = True
-            elif empty_after_unload and total > 0:
-                # The train was loaded again before the departure state was captured.
-                empty_after_unload = False
             if empty_after_unload and total <= 0 and any(
                     str(x.get("state") or "").upper() == "EN_ROUTE"
                     and float(x.get("speed_ms") or 0) > 0 for x in states):
                 return True
-            previous_total = total
         return False
 
     def make_active_route(source: dict, output: dict, candidate: dict, line: dict) -> dict:
