@@ -3872,7 +3872,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     });
     supplyChainCols = [
       { key: "source_name", label: t("supply_chain_source"), icon: "industry", sticky: true,
-        render: x => `${esc(x.source_name)} <small class="muted">#${x.source_id}</small>` },
+        render: x => `<span class="entbtns">${esc(x.source_name)} <small class="muted">#${x.source_id}</small><button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.source_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button></span>` },
       { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
       { key: "target_name", label: t("supply_chain_target"), icon: "industry",
         render: x => x.target_kind === "none" ? `<span class="muted">${esc(x.target_name)}</span>` : `${esc(x.target_name)} <small class="muted">#${x.target_id}</small>` },
