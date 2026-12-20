@@ -829,3 +829,7 @@ table.kv.boosters .bar.ok > i { background: var(--ok, #3fb950); }
 /* Supply-chain candidate filters */
 .sc-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .sc-filters input { flex: 1 1 180px; min-width: 150px; max-width: 320px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font: inherit; }
+
+
+/* Keep freight capacity adjustments prominent without letting the table dominate Vehicle needs. */
+#tab-vehicle-needs [data-panel="freight-adjustments"] { max-height: 160px; overflow: auto; }
