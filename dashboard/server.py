@@ -1744,10 +1744,14 @@ def api_supply_chain(q: dict) -> dict:
     latest_sid = latest_sid_row.get("sid")
     active_lines = rows("""SELECT l.line_id, l.name, ls.max_frequency, ls.cargo_total
                           FROM line l JOIN line_state ls ON ls.line_id=l.line_id
-                          WHERE l.game_id=? AND l.gone IS NULL AND ls.snapshot_id=?""", (gid, latest_sid)) if latest_sid else []
+                            AND ls.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_state x
+                              JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=l.line_id AND sx.game_id=l.game_id)
+                          WHERE l.game_id=? AND l.gone IS NULL""", (gid,))
     active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.capacity, v.capacities
                               FROM vehicle_state vs JOIN vehicle v ON v.game_id=? AND v.vehicle_id=vs.vehicle_id
-                              WHERE vs.snapshot_id=? AND vs.line_id IS NOT NULL""", (gid, latest_sid)) if latest_sid else []
+                              WHERE vs.snapshot_id=(SELECT MAX(x.snapshot_id) FROM vehicle_state x
+                                JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?)
+                                AND vs.line_id IS NOT NULL""", (gid, gid))
     rail_vehicle_counts: dict[int, int] = {}
     for vehicle in active_vehicles:
         if str(vehicle.get("carrier") or "").upper() == "RAIL":
@@ -1755,8 +1759,9 @@ def api_supply_chain(q: dict) -> dict:
     active_line_map = {line["line_id"]: line for line in active_lines if rail_vehicle_counts.get(line["line_id"], 0) > 0}
     active_line_ids = set(active_line_map)
     line_cargo_rows = rows("""SELECT lc.line_id, lc.cargo_id, lc.capacity
-                             FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
-                             WHERE s.game_id=? AND lc.snapshot_id=?""", (gid, latest_sid)) if latest_sid else []
+                             FROM line_capacity lc JOIN line l ON l.game_id=? AND l.line_id=lc.line_id
+                             WHERE lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                               JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=lc.line_id AND sx.game_id=l.game_id)""", (gid,))
     line_cargo_map: dict[int, dict[int, float]] = {}
     for rec in line_cargo_rows:
         try:
