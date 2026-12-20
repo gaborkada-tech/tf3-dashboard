@@ -1986,27 +1986,14 @@ def api_supply_chain(q: dict) -> dict:
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
                 candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
-            # Allocate this producer's annual output in distance order. A fallback
-            # destination is only actionable when the nearer destinations' unmet
-            # demand can be covered and production remains for it. In particular,
-            # a farm whose whole output is needed by its nearest town must not
-            # recommend parallel routes to other towns.
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
-            remaining_output = max(0.0, float(output.get("max_prod_year") or 0))
-            allocated_candidates = []
-            for candidate in candidates:
-                demand = max(0.0, float(candidate.get("target_demand") or 0))
-                if demand <= 0 or remaining_output <= 0:
-                    continue
-                allocated = min(remaining_output, demand)
-                candidate["allocated_source_flow"] = round(allocated, 2)
-                remaining_output = max(0.0, remaining_output - allocated)
-                allocated_candidates.append(candidate)
-            candidates = allocated_candidates
 
-            # Any assigned rail vehicle moves the matched route out of new-build advice immediately.
-            # Match only destinations that have a share of the producer's output allocated above.
+            # Identify assigned routes before allocating the producer's remaining output.
+            # An active route already reserves the annual flow it is expected to carry;
+            # otherwise that same production can incorrectly be allocated again to a
+            # farther town/industry as a parallel new-build recommendation.
             matched = []
+            matched_keys = set()
             for line_id in active_line_ids:
                 configured_cargos = line_cargo_map.get(line_id, {})
                 # -1 is only a whole-consist capacity fallback when the vehicle export
@@ -2015,13 +2002,37 @@ def api_supply_chain(q: dict) -> dict:
                 if compatible_cargos and int(cargo_id) not in compatible_cargos:
                     continue
                 for candidate in candidates:
-                    if line_serves_candidate(line_id, industry_id, candidate):
+                    key = (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
+                    if key not in matched_keys and line_serves_candidate(line_id, industry_id, candidate):
                         matched.append((candidate, active_line_map[line_id]))
+                        matched_keys.add(key)
+
+            reserved_source_flow = 0.0
             for candidate, line in matched:
-                active_routes.append(make_active_route(source, output, candidate, line))
+                route = make_active_route(source, output, candidate, line)
+                active_routes.append(route)
+                reserved_source_flow += max(0.0, float(route.get("annual_flow") or 0))
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
-            candidates = [candidate for candidate in candidates
-                          if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]) not in assigned_candidate_keys]
+
+            # Allocate only the production not already committed to active routes.
+            # Fallback destinations are actionable only when genuine source flow remains.
+            remaining_output = max(
+                0.0,
+                float(output.get("max_prod_year") or 0) - reserved_source_flow
+            )
+            allocated_candidates = []
+            for candidate in candidates:
+                key = (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
+                if key in assigned_candidate_keys:
+                    continue
+                demand = max(0.0, float(candidate.get("target_demand") or 0))
+                if demand <= 0 or remaining_output <= 0:
+                    continue
+                allocated = min(remaining_output, demand)
+                candidate["allocated_source_flow"] = round(allocated, 2)
+                remaining_output = max(0.0, remaining_output - allocated)
+                allocated_candidates.append(candidate)
+            candidates = allocated_candidates
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
                 candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
