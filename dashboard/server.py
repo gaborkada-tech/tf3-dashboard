@@ -1921,7 +1921,8 @@ def api_supply_chain(q: dict) -> dict:
             # Any assigned rail vehicle moves the matched route out of new-build advice immediately.
             matched = []
             for line_id in active_line_ids:
-                if int(cargo_id) not in line_cargo_map.get(line_id, {}):
+                configured_cargos = line_cargo_map.get(line_id, {})
+                if configured_cargos and int(cargo_id) not in configured_cargos:
                     continue
                 for candidate in candidates:
                     if line_serves_candidate(line_id, industry_id, candidate):
