@@ -3840,6 +3840,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     const flat = [];
     chains.forEach(c => {
       if (!c.candidates.length) {
+        if (active.some(x => x.source_id === c.source_id && Number(x.cargo_id) === Number(c.cargo_id))) return;
         flat.push({ ...c, target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
         return;
       }
