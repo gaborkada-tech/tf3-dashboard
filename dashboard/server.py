@@ -1869,7 +1869,9 @@ def api_supply_chain(q: dict) -> dict:
         """
         stops = stops_by_line.get(line_id, [])
         if candidate.get("target_kind") == "town":
-            target_positions = {st["stop_index"] for st in stops
+            # line_stop.stop_index is exported 1-based (Lua ipairs); vehicle_state.stop_index
+            # follows the game's 0-based current-stop index. Convert before comparing.
+            target_positions = {int(st["stop_index"]) - 1 for st in stops
                                 if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])}
         else:
             target_stock = industry_stock.get(candidate.get("target_id"))
@@ -1877,7 +1879,8 @@ def api_supply_chain(q: dict) -> dict:
                 target_stock = int(target_stock) if target_stock is not None else None
             except (TypeError, ValueError):
                 target_stock = None
-            target_positions = {st["stop_index"] for st in stops
+            # line_stop.stop_index is 1-based, vehicle_state.stop_index is 0-based.
+            target_positions = {int(st["stop_index"]) - 1 for st in stops
                                 if target_stock is not None and target_stock in st["stock_ids"]}
         if not target_positions:
             return False
