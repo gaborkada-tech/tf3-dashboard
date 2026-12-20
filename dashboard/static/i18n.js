@@ -34,6 +34,9 @@ window.I18N = {
     // tabs
     tab_overview: "Operations", tab_vehicles: "Vehicles", tab_lines: "Lines", tab_map: "Map", tab_towns: "Towns", tab_industries: "Industries", tab_stations: "Stations & depots", tab_finance: "Finances", tab_mechanics: "Mechanics", tab_vehicle_needs: "Vehicle needs", tab_supply_chain: "Supply chain",
     tram_needs_hint: "Buses, trams, passenger trains and cargo ships · recommendations are advisory; no vehicles are bought or sold automatically. Passenger trains get one extra carriage when a train reaches 100% occupancy.",
+    freight_adjustments_title: "Freight train capacity adjustments",
+    freight_adjustments_hint: "Changes are evaluated only after the whole train has unloaded this cargo and departed the receiver.",
+    freight_adjustments_empty: "No freight train capacity changes are currently needed.",
     supply_chain_hint: "Producer-only industries are the starting points. A route leaves new-build advice as soon as a rail vehicle is assigned; active routes are checked against production, receiver demand and round-trip time after the first delivery.",
     supply_chain_active_title: "Active freight routes",
     supply_chain_active_count: "{n} active freight routes",
