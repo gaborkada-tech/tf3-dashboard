@@ -1737,6 +1737,121 @@ def api_supply_chain(q: dict) -> dict:
             "length_limit": 320,
         }
 
+    # A rail line becomes an active supply route as soon as at least one rail vehicle is assigned.
+    # Match the line's ordered stops to the source and receiver using station catchments/town IDs,
+    # and verify that the line is configured for this cargo.
+    latest_sid_row = one("SELECT MAX(snapshot_id) sid FROM snapshot WHERE game_id=?", (gid,)) or {}
+    latest_sid = latest_sid_row.get("sid")
+    active_lines = rows("""SELECT l.line_id, l.name, ls.max_frequency, ls.cargo_total
+                          FROM line l JOIN line_state ls ON ls.line_id=l.line_id
+                          WHERE l.game_id=? AND l.gone IS NULL AND ls.snapshot_id=?""", (gid, latest_sid)) if latest_sid else []
+    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.capacity, v.capacities
+                              FROM vehicle_state vs JOIN vehicle v ON v.game_id=? AND v.vehicle_id=vs.vehicle_id
+                              WHERE vs.snapshot_id=? AND vs.line_id IS NOT NULL""", (gid, latest_sid)) if latest_sid else []
+    rail_vehicle_counts: dict[int, int] = {}
+    for vehicle in active_vehicles:
+        if str(vehicle.get("carrier") or "").upper() == "RAIL":
+            rail_vehicle_counts[vehicle["line_id"]] = rail_vehicle_counts.get(vehicle["line_id"], 0) + 1
+    active_line_map = {line["line_id"]: line for line in active_lines if rail_vehicle_counts.get(line["line_id"], 0) > 0}
+    active_line_ids = set(active_line_map)
+    line_cargo_rows = rows("""SELECT lc.line_id, lc.cargo_id, lc.capacity
+                             FROM line_capacity lc JOIN snapshot s USING(snapshot_id)
+                             WHERE s.game_id=? AND lc.snapshot_id=?""", (gid, latest_sid)) if latest_sid else []
+    line_cargo_map: dict[int, dict[int, float]] = {}
+    for rec in line_cargo_rows:
+        try:
+            line_cargo_map.setdefault(rec["line_id"], {})[int(rec["cargo_id"])] = float(rec.get("capacity") or 0)
+        except (TypeError, ValueError):
+            pass
+    # Fallback cargo compatibility from assigned vehicles if line_capacity has not been populated yet.
+    for vehicle in active_vehicles:
+        lid = vehicle.get("line_id")
+        if lid not in active_line_ids:
+            continue
+        try:
+            vehicle_caps = json.loads(vehicle.get("capacities") or "{}")
+        except (TypeError, ValueError):
+            vehicle_caps = {}
+        for key, value in (vehicle_caps.items() if isinstance(vehicle_caps, dict) else []):
+            try:
+                cargo_key, amount = int(key), float(value)
+            except (TypeError, ValueError):
+                continue
+            if amount > 0:
+                line_cargo_map.setdefault(lid, {}).setdefault(cargo_key, 0.0)
+                if line_cargo_map[lid][cargo_key] <= 0:
+                    line_cargo_map[lid][cargo_key] += amount
+    line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
+                         FROM line_stop ls JOIN station s ON s.game_id=? AND s.station_id=ls.station
+                         WHERE ls.game_id=? AND ls.gone IS NULL ORDER BY ls.line_id, ls.stop_index""", (gid, gid))
+    stops_by_line: dict[int, list] = {}
+    for stop in line_stops:
+        try:
+            catch = json.loads(stop.get("catch") or "[]")
+        except (TypeError, ValueError):
+            catch = []
+        stock_ids = set()
+        for item in (catch if isinstance(catch, list) else []):
+            if isinstance(item, dict) and item.get("stock_list") is not None:
+                try:
+                    stock_ids.add(int(item["stock_list"]))
+                except (TypeError, ValueError):
+                    pass
+        stops_by_line.setdefault(stop["line_id"], []).append({
+            "stop_index": stop["stop_index"], "town_id": stop.get("town_id"), "stock_ids": stock_ids})
+    industry_stock = {r["industry_id"]: r.get("stock_list") for r in rows(
+        "SELECT industry_id, stock_list FROM industry WHERE game_id=?", (gid,))}
+    active_routes = []
+    assigned_candidate_keys = set()
+
+    def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
+        stops = stops_by_line.get(line_id, [])
+        source_stock = industry_stock.get(source_id)
+        source_positions = [i for i, st in enumerate(stops)
+                            if source_stock is not None and source_stock in st["stock_ids"]]
+        if not source_positions:
+            return False
+        if candidate.get("target_kind") == "town":
+            target_positions = [i for i, st in enumerate(stops)
+                                if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])]
+        else:
+            target_stock = industry_stock.get(candidate.get("target_id"))
+            target_positions = [i for i, st in enumerate(stops)
+                                if target_stock is not None and target_stock in st["stock_ids"]]
+        return any(a != b for a in source_positions for b in target_positions)
+
+    def make_active_route(source: dict, output: dict, candidate: dict, line: dict) -> dict:
+        lid = line["line_id"]
+        actual_capacity = float(line_cargo_map.get(lid, {}).get(int(output["cargo_id"]), 0) or 0)
+        max_frequency = line.get("max_frequency")  # collector stores this as seconds per complete line cycle
+        annual_source = float(output.get("max_prod_year") or 0)
+        annual_target = float(candidate.get("target_need") or 0)
+        annual_flow = min(v for v in (annual_source, annual_target) if v > 0) if annual_source > 0 and annual_target > 0 else max(annual_source, annual_target)
+        required_per_turn = (annual_flow * float(max_frequency) / (GAME_YEAR_MS / 1000.0)
+                             if max_frequency and float(max_frequency) > 0 else None)
+        delivery_observed = bool(line.get("cargo_total") or 0)
+        adjustment = {"status": "waiting_for_first_delivery"}
+        if delivery_observed and required_per_turn is not None and required_per_turn > 0 and actual_capacity > 0:
+            suggested = recommend_consist(int(output["cargo_id"]), required_per_turn)
+            if actual_capacity < required_per_turn * 0.90:
+                adjustment = {"status": "increase", "reason": "capacity_below_roundtrip_production", "suggested_consist": suggested}
+            elif actual_capacity > required_per_turn * 1.50:
+                adjustment = {"status": "decrease", "reason": "capacity_exceeds_roundtrip_need", "suggested_consist": suggested}
+            else:
+                adjustment = {"status": "ok", "suggested_consist": suggested}
+        elif delivery_observed and (required_per_turn is None or actual_capacity <= 0):
+            adjustment = {"status": "insufficient_data"}
+        return {
+            "line_id": lid, "line_name": line.get("name"), "vehicle_count": rail_vehicle_counts.get(lid, 0),
+            "source_id": source["industry_id"], "source_name": source["name"],
+            "cargo_id": output["cargo_id"], "cargo_name": cargo_names.get(output["cargo_id"], str(output["cargo_id"])),
+            "target_kind": candidate["target_kind"], "target_id": candidate["target_id"], "target_name": candidate["target_name"],
+            "max_frequency_s": max_frequency, "annual_flow": annual_flow,
+            "required_per_turn": round(required_per_turn, 2) if required_per_turn is not None else None,
+            "actual_capacity": round(actual_capacity, 2), "delivery_observed": delivery_observed,
+            "adjustment": adjustment,
+        }
+
     chains = []
     output_count = 0
     destination_count = 0
@@ -1789,6 +1904,19 @@ def api_supply_chain(q: dict) -> dict:
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
                 candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
+            # Any assigned rail vehicle moves the matched route out of new-build advice immediately.
+            matched = []
+            for line_id in active_line_ids:
+                if int(cargo_id) not in line_cargo_map.get(line_id, {}):
+                    continue
+                for candidate in candidates:
+                    if line_serves_candidate(line_id, industry_id, candidate):
+                        matched.append((candidate, active_line_map[line_id]))
+            for candidate, line in matched:
+                active_routes.append(make_active_route(source, output, candidate, line))
+                assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
+            candidates = [candidate for candidate in candidates
+                          if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]) not in assigned_candidate_keys]
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
@@ -1805,9 +1933,11 @@ def api_supply_chain(q: dict) -> dict:
             destination_count += len(candidates)
 
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
-    return {"chains": chains, "summary": {
+    # Only unassigned routes remain in the potential-route list.
+    return {"chains": chains, "active_routes": active_routes, "summary": {
         "producers": len({c["source_id"] for c in chains}),
         "outputs": output_count, "destinations": destination_count,
+        "active_routes": len(active_routes),
     }, "diagnostics": supply_chain_diagnostics}
 
 
