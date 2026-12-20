@@ -1990,7 +1990,10 @@ def api_supply_chain(q: dict) -> dict:
             matched = []
             for line_id in active_line_ids:
                 configured_cargos = line_cargo_map.get(line_id, {})
-                if configured_cargos and int(cargo_id) not in configured_cargos:
+                # -1 is only a whole-consist capacity fallback when the vehicle export
+                # has no per-cargo compatibility map; it must not be treated as a cargo ID.
+                compatible_cargos = {key for key in configured_cargos if key >= 0}
+                if compatible_cargos and int(cargo_id) not in compatible_cargos:
                     continue
                 for candidate in candidates:
                     if line_serves_candidate(line_id, industry_id, candidate):
