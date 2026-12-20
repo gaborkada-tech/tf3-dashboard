@@ -825,3 +825,7 @@ table.kv.boosters .bar.ok > i { background: var(--ok, #3fb950); }
 .tram-kpi.ok strong, .tram-advice.ok { color: var(--ok); }
 .tram-advice { font-weight: 600; }
 @media (max-width: 700px) { .tram-needs-summary { grid-template-columns: 1fr; } }
+
+/* Supply-chain candidate filters */
+.sc-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.sc-filters input { flex: 1 1 180px; min-width: 150px; max-width: 320px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font: inherit; }
