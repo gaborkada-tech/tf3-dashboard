@@ -1156,7 +1156,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
           const consist = c.status === "recommended"
             ? `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
             : "–";
-          return `<tr><td>${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small> <button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.line_id}" title="${esc(t("act_focus"))}">${ico("camera", "sm")}</button></td><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${num(x.actual_capacity || 0, 1)}</td><td class="num">${x.required_per_turn == null ? "–" : num(x.required_per_turn, 1)}</td><td><span class="tram-advice warn">${esc(status)}</span></td><td>${consist}</td></tr>`;
+          return `<tr><td>${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small> <button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${x.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button></td><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${num(x.actual_capacity || 0, 1)}</td><td class="num">${x.required_per_turn == null ? "–" : num(x.required_per_turn, 1)}</td><td><span class="tram-advice warn">${esc(status)}</span></td><td>${consist}</td></tr>`;
         }).join("")}</tbody>`;
         bindActions(freightTable);
       }
