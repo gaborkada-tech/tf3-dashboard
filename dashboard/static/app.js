@@ -3799,6 +3799,30 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   }
 
   // ------------------------------------------------------------ supply chain
+  let supplyChainRows = [], supplyChainCols = null;
+  function renderSupplyChainCandidates() {
+    if (!supplyChainCols) return;
+    const source = ($("#supply-filter-producer").value || "").trim().toLocaleLowerCase(loc());
+    const cargo = ($("#supply-filter-cargo").value || "").trim().toLocaleLowerCase(loc());
+    const receiver = ($("#supply-filter-receiver").value || "").trim().toLocaleLowerCase(loc());
+    const filtered = supplyChainRows.filter(x =>
+      (!source || String(x.source_name || "").toLocaleLowerCase(loc()).includes(source)) &&
+      (!cargo || String(x.cargo_name || "").toLocaleLowerCase(loc()).includes(cargo)) &&
+      (!receiver || String(x.target_name || "").toLocaleLowerCase(loc()).includes(receiver))
+    );
+    renderTable($("#supply-chain-table"), supplyChainCols, filtered, {
+      defaultSort: "distance_m", defaultAsc: true, total: supplyChainRows.length,
+      empty: { icon: "industry", text: t("supply_chain_empty"), hint: t("supply_chain_empty_hint") }
+    });
+    bindActions($("#supply-chain-table"));
+  }
+  ["producer", "cargo", "receiver"].forEach(k => {
+    const input = $("#supply-filter-" + k);
+    if (input && !input.dataset.bound) {
+      input.addEventListener("input", renderSupplyChainCandidates);
+      input.dataset.bound = "1";
+    }
+  });
   async function renderSupplyChain() {
     const d = await api("/api/supply_chain");
     const chains = d.chains || [], sum = d.summary || {};
@@ -3846,7 +3870,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       }
       c.candidates.forEach(x => flat.push({ ...c, ...x }));
     });
-    renderTable($("#supply-chain-table"), [
+    supplyChainCols = [
       { key: "source_name", label: t("supply_chain_source"), icon: "industry", sticky: true,
         render: x => `${esc(x.source_name)} <small class="muted">#${x.source_id}</small>` },
       { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
@@ -3870,9 +3894,9 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         } },
       { key: "act", label: "", noicon: true, render: x => x.target_kind === "none" ? "" :
         `<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.target_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button>` }
-    ], flat, { defaultSort: "source_name", defaultAsc: true,
-      empty: { icon: "industry", text: t("supply_chain_empty"), hint: t("supply_chain_empty_hint") } });
-    bindActions($("#supply-chain-table"));
+    ];
+    supplyChainRows = flat;
+    renderSupplyChainCandidates();
   }
 
   // ------------------------------------------------------------ refresh loop
