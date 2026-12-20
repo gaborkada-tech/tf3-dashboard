@@ -3890,7 +3890,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         render: x => {
           const c = x.train_consist;
           if (!c || c.status !== "recommended") return `<span class="muted">${esc(t("supply_chain_no_consist"))}</span>`;
-          return `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m · ${int(c.consist_speed)} km/h</small>`;
+          return `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${t("supply_chain_initial_load")}: ${int(x.initial_load)} / ${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m · ${int(c.consist_speed)} km/h</small>`;
         } },
       { key: "act", label: "", noicon: true, render: x => x.target_kind === "none" ? "" :
         `<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.target_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button>` }
