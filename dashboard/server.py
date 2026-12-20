@@ -1649,7 +1649,7 @@ def api_supply_chain(q: dict) -> dict:
     locomotives = [m for m in eligible if m["category"] == "train"]
     wagons = [m for m in eligible if m["category"] == "waggon"]
 
-    def recommend_consist(cargo_id: int, target_demand: float | None = None) -> dict:
+    def recommend_consist(cargo_id: int, target_demand: float | None = None, cover_demand: bool = False) -> dict:
         """Recommend a consist sized to the receiver demand, while staying below 320 m.
 
         For mostly flat freight routes, prioritize sustained power, then top speed.
@@ -1698,15 +1698,20 @@ def api_supply_chain(q: dict) -> dict:
             capacity = int(wagon_candidate["_single_cargo_capacity"])
             if target_demand is not None and float(target_demand) > 0:
                 demand = float(target_demand)
-                count = min(max_count, max(1, int(math.floor(demand / capacity))))
-                total_capacity = count * capacity
-                # First avoid exceeding demand; then maximize delivered capacity
-                # without exceeding it. If every option exceeds demand, choose the
-                # smallest overage. Fewer wagons break otherwise equal results.
-                score = (int(total_capacity <= demand),
-                         min(total_capacity, demand),
-                         -abs(demand - total_capacity),
-                         -count)
+                if cover_demand:
+                    # Active routes must be able to carry the whole amount produced
+                    # during one round trip; round up rather than leaving production behind.
+                    count = min(max_count, max(1, int(math.ceil(demand / capacity))))
+                    total_capacity = count * capacity
+                    score = (int(total_capacity >= demand), -max(0, total_capacity - demand), total_capacity, -count)
+                else:
+                    count = min(max_count, max(1, int(math.floor(demand / capacity))))
+                    total_capacity = count * capacity
+                    # Initial trains avoid exceeding the receiver's current demand.
+                    score = (int(total_capacity <= demand),
+                             min(total_capacity, demand),
+                             -abs(demand - total_capacity),
+                             -count)
             else:
                 count = max_count
                 total_capacity = count * capacity
@@ -1845,10 +1850,11 @@ def api_supply_chain(q: dict) -> dict:
         delivery_observed = bool(line.get("cargo_total") or 0)
         adjustment = {"status": "waiting_for_first_delivery"}
         if delivery_observed and required_per_turn is not None and required_per_turn > 0 and actual_capacity > 0:
-            suggested = recommend_consist(int(output["cargo_id"]), required_per_turn)
-            if actual_capacity < required_per_turn * 0.90:
+            suggested = recommend_consist(int(output["cargo_id"]), required_per_turn, cover_demand=True)
+            suggested_capacity = float(suggested.get("total_capacity") or 0) if suggested.get("status") == "recommended" else 0
+            if actual_capacity < required_per_turn * 0.90 and suggested_capacity > actual_capacity * 1.10:
                 adjustment = {"status": "increase", "reason": "capacity_below_roundtrip_production", "suggested_consist": suggested}
-            elif actual_capacity > required_per_turn * 1.50:
+            elif actual_capacity > required_per_turn * 1.50 and suggested_capacity > 0 and suggested_capacity < actual_capacity * 0.90:
                 adjustment = {"status": "decrease", "reason": "capacity_exceeds_roundtrip_need", "suggested_consist": suggested}
             else:
                 adjustment = {"status": "ok", "suggested_consist": suggested}
