@@ -35,7 +35,6 @@ window.I18N = {
     tab_overview: "Operations", tab_vehicles: "Vehicles", tab_lines: "Lines", tab_map: "Map", tab_towns: "Towns", tab_industries: "Industries", tab_stations: "Stations & depots", tab_finance: "Finances", tab_mechanics: "Mechanics", tab_vehicle_needs: "Vehicle needs", tab_supply_chain: "Supply chain",
     tram_needs_hint: "Buses, trams, passenger trains and cargo ships · recommendations are advisory; no vehicles are bought or sold automatically. Passenger trains get one extra carriage when a train reaches 100% occupancy.",
     freight_adjustments_title: "Freight train capacity adjustments",
-    freight_adjustments_hint: "Changes are evaluated only after the whole train has unloaded this cargo and departed the receiver.",
     freight_adjustments_increase_count: "Trains to increase",
     freight_adjustments_decrease_count: "Trains to reduce",
     freight_adjustments_total_count: "Total adjustments",
