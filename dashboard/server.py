@@ -1649,12 +1649,14 @@ def api_supply_chain(q: dict) -> dict:
     locomotives = [m for m in eligible if m["category"] == "train"]
     wagons = [m for m in eligible if m["category"] == "waggon"]
 
-    def recommend_consist(cargo_id: int) -> dict:
-        """Fastest compatible wagon and best-powered eligible locomotive, below 320 m.
+    def recommend_consist(cargo_id: int, target_demand: float | None = None) -> dict:
+        """Recommend a consist sized to the receiver demand, while staying below 320 m.
 
         For mostly flat freight routes, prioritize sustained power, then top speed.
-        Tractive effort is a tie-breaker: it matters most at low speed and when
-        starting a heavy consist, rather than being the primary ranking metric.
+        Tractive effort is a tie-breaker. Wagon count is capped by the amount the
+        receiver can use: do not add a wagon if its capacity would exceed demand.
+        Source annual production is deliberately not used as this cap; it is a
+        recurring annual flow, while the initial train must fit the receiver.
         """
         engines = sorted(locomotives, key=lambda m: (
             float(m.get("power") or 0), float(m.get("top_speed") or 0),
@@ -1687,8 +1689,16 @@ def api_supply_chain(q: dict) -> dict:
         if engine is None:
             return {"status": "unavailable", "reason": "no_wagon_fits_length"}
         remaining = 319.999 - float(engine["length"])
-        count = int(math.floor(remaining / float(wagon["length"])))
+        max_length_count = int(math.floor(remaining / float(wagon["length"])))
         wagon_capacity = int(wagon["_single_cargo_capacity"])
+        # A wagon is indivisible: if demand is positive but smaller than one wagon,
+        # one wagon is the physical minimum. Otherwise round down so the consist
+        # never carries more than the receiver demand merely to fill another wagon.
+        if target_demand is not None and float(target_demand) > 0:
+            demand_count = max(1, int(math.floor(float(target_demand) / wagon_capacity)))
+            count = min(max_length_count, demand_count)
+        else:
+            count = max_length_count
         total_length = float(engine["length"]) + count * float(wagon["length"])
         return {
             "status": "recommended", "year": game_year,
@@ -1701,6 +1711,8 @@ def api_supply_chain(q: dict) -> dict:
                       "top_speed": wagon["top_speed"], "capacity": wagon_capacity},
             "wagon_count": count, "total_length": round(total_length, 2),
             "total_capacity": count * wagon_capacity,
+            "target_demand": target_demand,
+            "demand_exceeded_by_minimum_wagon": bool(target_demand is not None and float(target_demand) > 0 and wagon_capacity > float(target_demand)),
             "consist_speed": min(float(engine.get("top_speed") or 0),
                                  float(wagon.get("top_speed") or 0)) or None,
             "length_limit": 320,
@@ -1757,7 +1769,7 @@ def api_supply_chain(q: dict) -> dict:
                 candidate["distance_m"] = math.hypot(
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
-                candidate["train_consist"] = recommend_consist(cargo_id)
+                candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
