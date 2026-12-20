@@ -1678,16 +1678,48 @@ def api_supply_chain(q: dict) -> dict:
         if not engines or not compatible:
             return {"status": "unavailable",
                     "reason": "no_eligible_locomotive" if not engines else "no_compatible_wagon"}
-        compatible.sort(key=lambda m: (
-            float(m.get("top_speed") or 0),
-            int(m["_single_cargo_capacity"]) / float(m["length"]),
-            int(m["_single_cargo_capacity"])), reverse=True)
-        wagon = compatible[0]
-        # Prefer the strongest engine that still leaves room for at least one selected wagon.
-        engine = next((m for m in engines
-                       if float(m["length"]) + float(wagon["length"]) < 320), None)
-        if engine is None:
+        # Only consider the fastest compatible wagons. Among those, test each
+        # model's integer wagon count and choose the capacity that best matches
+        # receiver demand. This can prefer two smaller wagons over one larger one
+        # (e.g. 2 x 56 = 112 is closer to 121 than 1 x 92).
+        fastest_speed = max(float(m.get("top_speed") or 0) for m in compatible)
+        compatible = [m for m in compatible
+                      if float(m.get("top_speed") or 0) == fastest_speed]
+
+        best = None
+        for wagon_candidate in compatible:
+            wagon_len = float(wagon_candidate["length"])
+            # Select the strongest eligible locomotive that fits at least one wagon.
+            engine_candidate = next((m for m in engines
+                                     if float(m["length"]) + wagon_len < 320), None)
+            if engine_candidate is None:
+                continue
+            max_count = int(math.floor((319.999 - float(engine_candidate["length"])) / wagon_len))
+            capacity = int(wagon_candidate["_single_cargo_capacity"])
+            if target_demand is not None and float(target_demand) > 0:
+                demand = float(target_demand)
+                count = min(max_count, max(1, int(math.floor(demand / capacity))))
+                total_capacity = count * capacity
+                # First avoid exceeding demand; then maximize delivered capacity
+                # without exceeding it. If every option exceeds demand, choose the
+                # smallest overage. Fewer wagons break otherwise equal results.
+                score = (int(total_capacity <= demand),
+                         min(total_capacity, demand),
+                         -abs(demand - total_capacity),
+                         -count)
+            else:
+                count = max_count
+                total_capacity = count * capacity
+                score = (0, total_capacity, capacity / wagon_len, -count)
+            candidate = (score, wagon_candidate, engine_candidate, count, total_capacity)
+            if best is None or candidate[0] > best[0]:
+                best = candidate
+        if best is None:
             return {"status": "unavailable", "reason": "no_wagon_fits_length"}
+        _, wagon, engine, count, total_capacity = best
+        wagon_capacity = int(wagon["_single_cargo_capacity"])
+        total_length = float(engine["length"]) + count * float(wagon["length"])
+        return {"status": "unavailable", "reason": "no_wagon_fits_length"}
         remaining = 319.999 - float(engine["length"])
         max_length_count = int(math.floor(remaining / float(wagon["length"])))
         wagon_capacity = int(wagon["_single_cargo_capacity"])
@@ -1710,7 +1742,7 @@ def api_supply_chain(q: dict) -> dict:
                       "key": wagon["key"], "length": wagon["length"],
                       "top_speed": wagon["top_speed"], "capacity": wagon_capacity},
             "wagon_count": count, "total_length": round(total_length, 2),
-            "total_capacity": count * wagon_capacity,
+            "total_capacity": total_capacity,
             "target_demand": target_demand,
             "demand_exceeded_by_minimum_wagon": bool(target_demand is not None and float(target_demand) > 0 and wagon_capacity > float(target_demand)),
             "consist_speed": min(float(engine.get("top_speed") or 0),
