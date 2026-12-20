@@ -1796,7 +1796,8 @@ def api_supply_chain(q: dict) -> dict:
             # stale/incomplete per-cargo maps in older vehicle exports.
             by_cargo = line_cargo_map.setdefault(lid, {})
             by_cargo[-1] = by_cargo.get(-1, 0.0) + vehicle_capacity
-    line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
+    line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name AS stop_name,
+                                s.name AS station_name, s.town_id, s.catch
                          FROM line_stop ls JOIN station s ON s.game_id=?
                            AND (s.station_group=ls.station_group OR s.station_id=ls.station)
                          WHERE ls.game_id=? AND ls.gone IS NULL ORDER BY ls.line_id, ls.stop_index""", (gid, gid))
@@ -1814,7 +1815,8 @@ def api_supply_chain(q: dict) -> dict:
                 except (TypeError, ValueError):
                     pass
         stops_by_line.setdefault(stop["line_id"], []).append({
-            "stop_index": stop["stop_index"], "town_id": stop.get("town_id"), "stock_ids": stock_ids})
+            "stop_index": stop["stop_index"], "town_id": stop.get("town_id"), "stock_ids": stock_ids,
+            "station_name": stop.get("station_name") or "", "stop_name": stop.get("stop_name") or ""})
     industry_stock = {r["industry_id"]: r.get("stock_list") for r in rows(
         "SELECT industry_id, stock_list FROM industry WHERE game_id=?", (gid,))}
     active_routes = []
@@ -1827,13 +1829,20 @@ def api_supply_chain(q: dict) -> dict:
             source_stock = int(source_stock) if source_stock is not None else None
         except (TypeError, ValueError):
             source_stock = None
+        source_name = next((r["name"] for r in inds if r["industry_id"] == source_id), "") or ""
+        source_name_norm = source_name.casefold().strip()
         source_positions = [st["stop_index"] for st in stops
-                            if source_stock is not None and source_stock in st["stock_ids"]]
+                            if (source_stock is not None and source_stock in st["stock_ids"])
+                            or (source_name_norm and source_name_norm in
+                                (st["station_name"] + " " + st["stop_name"]).casefold())]
         if not source_positions:
             return False
         if candidate.get("target_kind") == "town":
+            target_name_norm = str(candidate.get("target_name") or "").casefold().strip()
             target_positions = [st["stop_index"] for st in stops
-                                if st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"])]
+                                if (st.get("town_id") is not None and int(st["town_id"]) == int(candidate["target_id"]))
+                                or (target_name_norm and target_name_norm in
+                                    (st["station_name"] + " " + st["stop_name"]).casefold())]
         else:
             target_stock = industry_stock.get(candidate.get("target_id"))
             try:
