@@ -1986,7 +1986,26 @@ def api_supply_chain(q: dict) -> dict:
                     float(candidate["target_x"]) - float(source["x"]),
                     float(candidate["target_y"]) - float(source["y"]))
                 candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
+            # Allocate this producer's annual output in distance order. A fallback
+            # destination is only actionable when the nearer destinations' unmet
+            # demand can be covered and production remains for it. In particular,
+            # a farm whose whole output is needed by its nearest town must not
+            # recommend parallel routes to other towns.
+            candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
+            remaining_output = max(0.0, float(output.get("max_prod_year") or 0))
+            allocated_candidates = []
+            for candidate in candidates:
+                demand = max(0.0, float(candidate.get("target_demand") or 0))
+                if demand <= 0 or remaining_output <= 0:
+                    continue
+                allocated = min(remaining_output, demand)
+                candidate["allocated_source_flow"] = round(allocated, 2)
+                remaining_output = max(0.0, remaining_output - allocated)
+                allocated_candidates.append(candidate)
+            candidates = allocated_candidates
+
             # Any assigned rail vehicle moves the matched route out of new-build advice immediately.
+            # Match only destinations that have a share of the producer's output allocated above.
             matched = []
             for line_id in active_line_ids:
                 configured_cargos = line_cargo_map.get(line_id, {})
@@ -2003,7 +2022,6 @@ def api_supply_chain(q: dict) -> dict:
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
             candidates = [candidate for candidate in candidates
                           if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]) not in assigned_candidate_keys]
-            candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
                 candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
