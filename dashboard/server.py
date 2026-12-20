@@ -2083,25 +2083,16 @@ def api_supply_chain(q: dict) -> dict:
                 reserved_source_flow += max(0.0, float(route.get("annual_flow") or 0))
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
 
-            # Allocate only the production not already committed to active routes.
-            # Fallback destinations are actionable only when genuine source flow remains.
-            remaining_output = max(
-                0.0,
-                float(output.get("max_prod_year") or 0) - reserved_source_flow
-            )
-            allocated_candidates = []
-            for candidate in candidates:
-                key = (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
-                if key in assigned_candidate_keys:
-                    continue
-                demand = max(0.0, float(candidate.get("target_demand") or 0))
-                if demand <= 0 or remaining_output <= 0:
-                    continue
-                allocated = min(remaining_output, demand)
-                candidate["allocated_source_flow"] = round(allocated, 2)
-                remaining_output = max(0.0, remaining_output - allocated)
-                allocated_candidates.append(candidate)
-            candidates = allocated_candidates
+            # Show every compatible destination with unmet demand, even when the
+            # producer's annual output is already fully accounted for by nearer
+            # candidates. Production allocation is a separate concern; this list
+            # is the complete distance-ranked set of possible receivers.
+            candidates = [
+                candidate for candidate in candidates
+                if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
+                   not in assigned_candidate_keys
+                and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+            ]
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
                 candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
