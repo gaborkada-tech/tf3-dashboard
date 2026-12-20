@@ -1650,10 +1650,15 @@ def api_supply_chain(q: dict) -> dict:
     wagons = [m for m in eligible if m["category"] == "waggon"]
 
     def recommend_consist(cargo_id: int) -> dict:
-        """Fastest compatible wagon and strongest eligible locomotive, below 320 m."""
+        """Fastest compatible wagon and best-powered eligible locomotive, below 320 m.
+
+        For mostly flat freight routes, prioritize sustained power, then top speed.
+        Tractive effort is a tie-breaker: it matters most at low speed and when
+        starting a heavy consist, rather than being the primary ranking metric.
+        """
         engines = sorted(locomotives, key=lambda m: (
-            float(m.get("effort") or 0), float(m.get("power") or 0),
-            float(m.get("top_speed") or 0)), reverse=True)
+            float(m.get("power") or 0), float(m.get("top_speed") or 0),
+            float(m.get("effort") or 0)), reverse=True)
         compatible = [m for m in wagons if int(m["_cargo_caps"].get(str(cargo_id), 0)) > 0]
         if not engines or not compatible:
             return {"status": "unavailable",
