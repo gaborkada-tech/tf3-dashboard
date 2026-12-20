@@ -1763,21 +1763,13 @@ def api_supply_chain(q: dict) -> dict:
             rail_vehicle_counts[vehicle["line_id"]] = rail_vehicle_counts.get(vehicle["line_id"], 0) + 1
     active_line_map = {line["line_id"]: line for line in active_lines if rail_vehicle_counts.get(line["line_id"], 0) > 0}
     active_line_ids = set(active_line_map)
-    line_cargo_rows = rows("""SELECT lc.line_id, lc.cargo_id, lc.capacity
-                             FROM line_capacity lc JOIN line l ON l.game_id=? AND l.line_id=lc.line_id
-                             WHERE lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
-                               JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=lc.line_id AND sx.game_id=l.game_id)""", (gid,))
+    # Physical per-trip capacity comes from the assigned rail vehicles, not line_capacity
+    # (which is a line-level throughput/capacity figure). For a single-cargo train, use
+    # each compatible wagon's full vehicle capacity; the per-cargo map is compatibility only.
     line_cargo_map: dict[int, dict[int, float]] = {}
-    for rec in line_cargo_rows:
-        try:
-            line_cargo_map.setdefault(rec["line_id"], {})[int(rec["cargo_id"])] = float(rec.get("capacity") or 0)
-        except (TypeError, ValueError):
-            pass
-    # Fallback cargo compatibility/capacity from assigned vehicles if line_capacity is not populated.
-    vehicle_cargo_capacity: dict[int, dict[int, float]] = {}
     for vehicle in active_vehicles:
         lid = vehicle.get("line_id")
-        if lid not in active_line_ids:
+        if lid not in active_line_ids or str(vehicle.get("carrier") or "").upper() != "RAIL":
             continue
         try:
             vehicle_caps = json.loads(vehicle.get("capacities") or "{}")
@@ -1792,13 +1784,9 @@ def api_supply_chain(q: dict) -> dict:
                 cargo_key, compatible_capacity = int(key), float(value)
             except (TypeError, ValueError):
                 continue
-            if compatible_capacity > 0 and vehicle_capacity > 0:
-                by_cargo = vehicle_cargo_capacity.setdefault(lid, {})
-                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + vehicle_capacity
-    for lid, capacities in vehicle_cargo_capacity.items():
-        for cargo_key, capacity in capacities.items():
-            if line_cargo_map.get(lid, {}).get(cargo_key, 0) <= 0:
-                line_cargo_map.setdefault(lid, {})[cargo_key] = capacity
+            if compatible_capacity > 0:
+                by_cargo = line_cargo_map.setdefault(lid, {})
+                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (vehicle_capacity if vehicle_capacity > 0 else compatible_capacity)
     line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
                          FROM line_stop ls JOIN station s ON s.game_id=? AND s.station_id=ls.station
                          WHERE ls.game_id=? AND ls.gone IS NULL ORDER BY ls.line_id, ls.stop_index""", (gid, gid))
