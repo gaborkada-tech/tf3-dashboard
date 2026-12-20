@@ -1768,7 +1768,8 @@ def api_supply_chain(q: dict) -> dict:
             line_cargo_map.setdefault(rec["line_id"], {})[int(rec["cargo_id"])] = float(rec.get("capacity") or 0)
         except (TypeError, ValueError):
             pass
-    # Fallback cargo compatibility from assigned vehicles if line_capacity has not been populated yet.
+    # Fallback cargo compatibility/capacity from assigned vehicles if line_capacity is not populated.
+    vehicle_cargo_capacity: dict[int, dict[int, float]] = {}
     for vehicle in active_vehicles:
         lid = vehicle.get("line_id")
         if lid not in active_line_ids:
@@ -1777,15 +1778,22 @@ def api_supply_chain(q: dict) -> dict:
             vehicle_caps = json.loads(vehicle.get("capacities") or "{}")
         except (TypeError, ValueError):
             vehicle_caps = {}
+        try:
+            vehicle_capacity = float(vehicle.get("capacity") or 0)
+        except (TypeError, ValueError):
+            vehicle_capacity = 0.0
         for key, value in (vehicle_caps.items() if isinstance(vehicle_caps, dict) else []):
             try:
-                cargo_key, amount = int(key), float(value)
+                cargo_key, compatible_capacity = int(key), float(value)
             except (TypeError, ValueError):
                 continue
-            if amount > 0:
-                line_cargo_map.setdefault(lid, {}).setdefault(cargo_key, 0.0)
-                if line_cargo_map[lid][cargo_key] <= 0:
-                    line_cargo_map[lid][cargo_key] += amount
+            if compatible_capacity > 0 and vehicle_capacity > 0:
+                by_cargo = vehicle_cargo_capacity.setdefault(lid, {})
+                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + vehicle_capacity
+    for lid, capacities in vehicle_cargo_capacity.items():
+        for cargo_key, capacity in capacities.items():
+            if line_cargo_map.get(lid, {}).get(cargo_key, 0) <= 0:
+                line_cargo_map.setdefault(lid, {})[cargo_key] = capacity
     line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
                          FROM line_stop ls JOIN station s ON s.game_id=? AND s.station_id=ls.station
                          WHERE ls.game_id=? AND ls.gone IS NULL ORDER BY ls.line_id, ls.stop_index""", (gid, gid))
