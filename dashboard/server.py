@@ -1719,19 +1719,6 @@ def api_supply_chain(q: dict) -> dict:
         _, wagon, engine, count, total_capacity = best
         wagon_capacity = int(wagon["_single_cargo_capacity"])
         total_length = float(engine["length"]) + count * float(wagon["length"])
-        return {"status": "unavailable", "reason": "no_wagon_fits_length"}
-        remaining = 319.999 - float(engine["length"])
-        max_length_count = int(math.floor(remaining / float(wagon["length"])))
-        wagon_capacity = int(wagon["_single_cargo_capacity"])
-        # A wagon is indivisible: if demand is positive but smaller than one wagon,
-        # one wagon is the physical minimum. Otherwise round down so the consist
-        # never carries more than the receiver demand merely to fill another wagon.
-        if target_demand is not None and float(target_demand) > 0:
-            demand_count = max(1, int(math.floor(float(target_demand) / wagon_capacity)))
-            count = min(max_length_count, demand_count)
-        else:
-            count = max_length_count
-        total_length = float(engine["length"]) + count * float(wagon["length"])
         return {
             "status": "recommended", "year": game_year,
             "locomotive": {"model_id": engine["model_id"], "name": engine["name"],
