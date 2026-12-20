@@ -1786,7 +1786,8 @@ def api_supply_chain(q: dict) -> dict:
                 by_cargo = line_cargo_map.setdefault(lid, {})
                 by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (vehicle_capacity if vehicle_capacity > 0 else compatible_capacity)
     line_stops = rows("""SELECT ls.line_id, ls.stop_index, s.town_id, s.catch
-                         FROM line_stop ls JOIN station s ON s.game_id=? AND s.station_id=ls.station
+                         FROM line_stop ls JOIN station s ON s.game_id=?
+                           AND (s.station_group=ls.station_group OR s.station_id=ls.station)
                          WHERE ls.game_id=? AND ls.gone IS NULL ORDER BY ls.line_id, ls.stop_index""", (gid, gid))
     stops_by_line: dict[int, list] = {}
     for stop in line_stops:
