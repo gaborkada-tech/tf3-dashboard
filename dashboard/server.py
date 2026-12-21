@@ -1758,7 +1758,7 @@ def api_supply_chain(q: dict) -> dict:
                             AND ls.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_state x
                               JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=l.line_id AND sx.game_id=l.game_id)
                           WHERE l.game_id=? AND l.gone IS NULL""", (gid,))
-    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.icon_type, v.capacity, v.capacities
+    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.icon_type, v.model_key, v.capacity, v.capacities
                               FROM vehicle_state vs JOIN vehicle v ON v.game_id=? AND v.vehicle_id=vs.vehicle_id
                               WHERE vs.snapshot_id=(SELECT MAX(x.snapshot_id) FROM vehicle_state x
                                 JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?)
@@ -2111,13 +2111,28 @@ def api_supply_chain(q: dict) -> dict:
     # A producer is associated with a port warehouse only when the same active ship
     # line has a stop catching that producer and another stop catching the warehouse,
     # and the line carries the producer's output cargo.
-    ship_line_ids = {
-        int(v["line_id"]) for v in active_vehicles
-        if v.get("line_id") is not None and (
-            str(v.get("carrier") or "").upper() in ("WATER", "SHIP")
-            or str(v.get("icon_type") or "").casefold() == "ship"
-        )
+    ship_vehicle_rows = [
+        v for v in active_vehicles
+        if str(v.get("carrier") or "").upper() in ("WATER", "SHIP")
+        or str(v.get("icon_type") or "").casefold() == "ship"
+        or str(v.get("model_key") or "").casefold().startswith("ship/")
+    ]
+    ship_line_ids = {int(v["line_id"]) for v in ship_vehicle_rows if v.get("line_id") is not None}
+    port_debug = {
+        "active_vehicle_count": len(active_vehicles),
+        "ship_vehicle_count": len(ship_vehicle_rows),
+        "ship_vehicles": [{
+            "vehicle_id": v.get("vehicle_id"), "line_id": v.get("line_id"),
+            "carrier": v.get("carrier"), "icon_type": v.get("icon_type"),
+            "model_key": v.get("model_key")
+        } for v in ship_vehicle_rows[:20]],
+        "ship_line_ids": sorted(ship_line_ids),
+        "line_cargos": {},
+        "line_stops": {},
+        "warehouse_rows": [],
+        "port_sources": [],
     }
+    supply_chain_diagnostics["port_debug"] = port_debug
     if ship_line_ids:
         placeholders = ",".join("?" for _ in ship_line_ids)
         ship_cargo_rows = rows(f"""SELECT lc.line_id, lc.cargo_id
@@ -2131,13 +2146,26 @@ def api_supply_chain(q: dict) -> dict:
         ship_cargos: dict[int, set[int]] = {}
         for item in ship_cargo_rows:
             ship_cargos.setdefault(int(item["line_id"]), set()).add(int(item["cargo_id"]))
+        port_debug["line_cargos"] = {str(k): sorted(v) for k, v in ship_cargos.items()}
 
         warehouse_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, i.x, i.y,
-                                        ic.cargo_id, ic.stock, ic.capacity
+                                        ic.cargo_id, ic.direction, ic.stock, ic.capacity
                                  FROM industry i JOIN industry_cargo ic ON ic.industry_id=i.industry_id
                                  WHERE i.game_id=? AND i.is_warehouse=1 AND i.gone IS NULL
                                    AND ic.snapshot_id=? AND ic.direction='out'""",
                               (gid, cargo_sid["sid"]))
+        port_debug["warehouse_rows"] = [{
+            "industry_id": w.get("industry_id"), "name": w.get("name"),
+            "stock_list": w.get("stock_list"), "cargo_id": w.get("cargo_id"),
+            "stock": w.get("stock"), "capacity": w.get("capacity")
+        } for w in warehouse_rows[:30]]
+        port_debug["line_stops"] = {
+            str(line_id): [{
+                "stop_index": st.get("stop_index"), "station_name": st.get("station_name"),
+                "stop_name": st.get("stop_name"), "stock_ids": sorted(st.get("stock_ids") or [])
+            } for st in stops_by_line.get(line_id, [])]
+            for line_id in sorted(ship_line_ids)
+        }
         industry_meta = rows("""SELECT industry_id, name, stock_list, is_warehouse
                                 FROM industry WHERE game_id=? AND gone IS NULL""", (gid,))
         producers_by_stock: dict[int, list[dict]] = {}
@@ -2196,6 +2224,13 @@ def api_supply_chain(q: dict) -> dict:
                                                     if int(r["industry_id"]) == key[0]), None)
                                 source["y"] = next((r.get("y") for r in warehouse_rows
                                                     if int(r["industry_id"]) == key[0]), None)
+
+        port_debug["port_sources"] = [{
+            "warehouse_id": source.get("industry_id"), "warehouse_name": source.get("name"),
+            "cargo_id": source.get("cargo_id"), "stock": source.get("stock"),
+            "producer_ids": sorted(source.get("producer_ids") or [])
+        } for source in port_sources.values()]
+        port_debug["port_source_count"] = len(port_sources)
 
         # Once an industry/cargo is represented by a connected port warehouse,
         # hide its direct producer chain: the rail source is the warehouse, not the
