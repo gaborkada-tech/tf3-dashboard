@@ -2294,6 +2294,8 @@ def api_supply_chain(q: dict) -> dict:
             ship_vehicle_counts[lid] = ship_vehicle_counts.get(lid, 0) + 1
             ship_vehicle_capacity[lid] = ship_vehicle_capacity.get(lid, 0.0) + float(vehicle.get("capacity") or 0)
         cargo_by_id = {int(r["cargo_id"]): r for r in cargo_rows}
+        cargo_keys = {int(r["cargo_id"]): str(r.get("key") or "").casefold()
+                      for r in rows("SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
         receiver_rows_by_cargo: dict[int, list[dict]] = {}
         for target in cargo_rows:
             if target.get("direction") == "in":
@@ -2318,9 +2320,8 @@ def api_supply_chain(q: dict) -> dict:
         for line_id in sorted(ship_line_ids):
             carried = ship_cargos.get(line_id, set()) & {
                 cid for cid, meta in cargo_by_id.items()
-                if "fish" in str(meta.get("key") or "").casefold()
-                or ("oil" in str(meta.get("key") or "").casefold()
-                    and "fuel" not in str(meta.get("key") or "").casefold())
+                if "fish" in cargo_keys.get(cid, "")
+                or ("oil" in cargo_keys.get(cid, "") and "fuel" not in cargo_keys.get(cid, ""))
             }
             stops = stops_by_line.get(line_id, [])
             if not carried or len(stops) < 2:
