@@ -1159,10 +1159,6 @@ def api_vehicle_needs(q: dict) -> dict:
                                         AND (v.carrier='WATER' OR v.icon_type='Ship')
                                         AND vs.state='EN_ROUTE' AND COALESCE(vs.speed_ms,0)>0
                                         AND COALESCE(vs.load,0)=0
-                                        AND EXISTS (SELECT 1 FROM vehicle_state old
-                                                    JOIN snapshot os USING(snapshot_id)
-                                                    WHERE os.game_id=v.game_id AND old.vehicle_id=v.vehicle_id
-                                                      AND old.line_id=vs.line_id AND COALESCE(old.load,0)>0)
                                       ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
                                    (gid, vsid, line_id))
             sell_vehicles = []
