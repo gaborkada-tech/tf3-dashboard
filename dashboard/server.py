@@ -2380,7 +2380,9 @@ def api_supply_chain(q: dict) -> dict:
                                                    else float(producer.get("produced_year") or 0)
                                                         or float(producer.get("max_prod_year") or 0),
                                     "actual_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
-                                    "delivery_observed": float(producer.get("shipped_year") or 0) > 0,
+                                    # Producer-level shipped totals are not line-specific; do not
+                                    # claim this particular ship route has delivered yet.
+                                    "delivery_observed": False,
                                     "adjustment": {"status": "waiting_for_first_delivery"},
                                     "transport_type": "SHIP",
                                 })
