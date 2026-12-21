@@ -1119,8 +1119,11 @@ def api_vehicle_needs(q: dict) -> dict:
 
                 if not producers or not receivers:
                     continue
-                production = sum(max(float(p.get("max_prod_year") or 0),
-                                     float(p.get("produced_year") or 0)) for p in producers.values())
+                production = sum(
+                    float(p.get("produced_year") or 0) if float(p.get("produced_year") or 0) > 0
+                    else float(p.get("max_prod_year") or 0)
+                    for p in producers.values()
+                )
                 shipped = sum(float(p.get("shipped_year") or 0) for p in producers.values())
                 demand = sum(float(r.get("demand") or 0) for r in receivers.values())
                 flow = min(production, demand) if demand > 0 else 0
