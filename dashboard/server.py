@@ -2244,6 +2244,8 @@ def api_supply_chain(q: dict) -> dict:
                 active_routes.append(make_active_route(source, {
                     "cargo_id": cargo_id, "max_prod_year": source["max_prod_year"],
                 }, candidate, line))
+                assigned_candidate_keys.add((
+                    warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"]))
             candidates = [
                 candidate for candidate in candidates
                 if (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"])
