@@ -2107,6 +2107,164 @@ def api_supply_chain(q: dict) -> dict:
             output_count += 1
             destination_count += len(candidates)
 
+    # Port-to-rail sources: use only real ship-line connectivity, never map proximity.
+    # A producer is associated with a port warehouse only when the same active ship
+    # line has a stop catching that producer and another stop catching the warehouse,
+    # and the line carries the producer's output cargo.
+    ship_line_ids = {
+        int(v["line_id"]) for v in active_vehicles
+        if v.get("line_id") is not None and str(v.get("carrier") or "").upper() in ("WATER", "SHIP")
+    }
+    if ship_line_ids:
+        placeholders = ",".join("?" for _ in ship_line_ids)
+        ship_cargo_rows = rows(f"""SELECT lc.line_id, lc.cargo_id
+                                   FROM line_capacity lc
+                                   JOIN snapshot sx ON sx.snapshot_id=lc.snapshot_id
+                                   WHERE sx.game_id=? AND lc.snapshot_id=(
+                                     SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                     JOIN snapshot sy ON sy.snapshot_id=x.snapshot_id
+                                     WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)
+                                     AND lc.line_id IN ({placeholders})""", (gid, *sorted(ship_line_ids)))
+        ship_cargos: dict[int, set[int]] = {}
+        for item in ship_cargo_rows:
+            ship_cargos.setdefault(int(item["line_id"]), set()).add(int(item["cargo_id"]))
+
+        warehouse_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, i.x, i.y,
+                                        ic.cargo_id, ic.stock, ic.capacity
+                                 FROM industry i JOIN industry_cargo ic ON ic.industry_id=i.industry_id
+                                 WHERE i.game_id=? AND i.is_warehouse=1 AND i.gone IS NULL
+                                   AND ic.snapshot_id=? AND ic.direction='out'""",
+                              (gid, cargo_sid["sid"]))
+        industry_meta = rows("""SELECT industry_id, name, stock_list, is_warehouse
+                                FROM industry WHERE game_id=? AND gone IS NULL""", (gid,))
+        producers_by_stock: dict[int, list[dict]] = {}
+        warehouses_by_stock: dict[int, list[dict]] = {}
+        for meta in industry_meta:
+            if meta.get("stock_list") is None:
+                continue
+            stock_id = int(meta["stock_list"])
+            (warehouses_by_stock if meta.get("is_warehouse") else producers_by_stock).setdefault(stock_id, []).append(meta)
+
+        warehouse_cargo = {(int(w["industry_id"]), int(w["cargo_id"])): w for w in warehouse_rows}
+        port_sources: dict[tuple[int, int], dict] = {}
+        for line_id in ship_line_ids:
+            carried = ship_cargos.get(line_id, set())
+            if not carried:
+                continue
+            stops = stops_by_line.get(line_id, [])
+            for port_stop in stops:
+                for warehouse_stock in port_stop["stock_ids"]:
+                    for warehouse in warehouses_by_stock.get(warehouse_stock, []):
+                        for cargo_id in carried:
+                            wh_item = warehouse_cargo.get((int(warehouse["industry_id"]), cargo_id))
+                            if wh_item is None:
+                                continue
+                            key = (int(warehouse["industry_id"]), cargo_id)
+                            source = port_sources.setdefault(key, {
+                                "industry_id": int(warehouse["industry_id"]),
+                                "name": warehouse.get("name") or f"#{warehouse['industry_id']}",
+                                "x": None, "y": None, "cargo_id": cargo_id,
+                                "stock": float(wh_item.get("stock") or 0),
+                                "capacity": wh_item.get("capacity"),
+                                "produced_year": 0.0, "max_prod_year": 0.0,
+                                "shipped_year": 0.0, "producer_ids": set(),
+                            })
+                            for producer_stop in stops:
+                                if producer_stop["stop_index"] == port_stop["stop_index"]:
+                                    continue
+                                for producer_stock in producer_stop["stock_ids"]:
+                                    for producer in producers_by_stock.get(producer_stock, []):
+                                        producer_id = int(producer["industry_id"])
+                                        if producer_id in source["producer_ids"]:
+                                            continue
+                                        output = next((r for r in by_industry.get(producer_id, [])
+                                                       if int(r["cargo_id"]) == cargo_id
+                                                       and r["direction"] == "out"
+                                                       and float(r.get("max_prod_year") or 0) > 0), None)
+                                        if output is None:
+                                            continue
+                                        source["producer_ids"].add(producer_id)
+                                        source["produced_year"] += float(output.get("produced_year") or 0)
+                                        source["max_prod_year"] += float(output.get("max_prod_year") or 0)
+                                        source["shipped_year"] += float(output.get("shipped_year") or 0)
+                            if source["producer_ids"]:
+                                # Warehouse coordinates are the actual rail source location.
+                                source["x"] = next((r.get("x") for r in warehouse_rows
+                                                    if int(r["industry_id"]) == key[0]), None)
+                                source["y"] = next((r.get("y") for r in warehouse_rows
+                                                    if int(r["industry_id"]) == key[0]), None)
+
+        for (warehouse_id, cargo_id), port_source in port_sources.items():
+            if not port_source["producer_ids"] or port_source["x"] is None or port_source["y"] is None:
+                continue
+            source = port_source
+            candidates = []
+            for target in industry_receivers.get(cargo_id, []):
+                if int(target["industry_id"]) == warehouse_id or target["x"] is None or target["y"] is None:
+                    continue
+                candidates.append({
+                    "target_kind": "industry", "target_id": target["industry_id"],
+                    "target_name": target["name"], "target_x": target["x"], "target_y": target["y"],
+                    "target_need": target["max_cons_year"], "target_supplied": target["delivered_year"],
+                    "target_demand": max(0, int(target["max_cons_year"] or 0) - int(target["delivered_year"] or 0)),
+                    "target_stock": target["stock"], "target_capacity": target["capacity"],
+                })
+            candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
+            for candidate in candidates:
+                candidate["distance_m"] = math.hypot(
+                    float(candidate["target_x"]) - float(source["x"]),
+                    float(candidate["target_y"]) - float(source["y"]))
+                try:
+                    source_stock = max(0.0, float(source.get("stock") or 0))
+                    target_stock = max(0.0, float(candidate.get("target_stock") or 0))
+                    target_capacity = max(0.0, float(candidate.get("target_capacity") or 0))
+                    initial_load = min(source_stock, max(0.0, target_capacity - target_stock))
+                except (TypeError, ValueError):
+                    initial_load = None
+                candidate["initial_load"] = round(initial_load, 2) if initial_load is not None else None
+                candidate["train_consist"] = (
+                    recommend_consist(cargo_id, initial_load)
+                    if initial_load is not None and initial_load > 0 else
+                    {"status": "unavailable", "reason": "no_transferable_stock"})
+            candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
+
+            matched = []
+            matched_keys = set()
+            for line_id in active_line_ids:
+                configured_cargos = line_cargo_map.get(line_id, {})
+                compatible_cargos = {key for key in configured_cargos if key >= 0}
+                if compatible_cargos and cargo_id not in compatible_cargos:
+                    continue
+                for candidate in candidates:
+                    key = (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"])
+                    if key not in matched_keys and line_serves_candidate(line_id, warehouse_id, candidate):
+                        matched.append((candidate, active_line_map[line_id]))
+                        matched_keys.add(key)
+            for candidate, line in matched:
+                active_routes.append(make_active_route(source, {
+                    "cargo_id": cargo_id, "max_prod_year": source["max_prod_year"],
+                }, candidate, line))
+            candidates = [
+                candidate for candidate in candidates
+                if (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"])
+                   not in assigned_candidate_keys
+                and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+            ]
+            for rank, candidate in enumerate(candidates, 1):
+                candidate["priority"] = rank
+                candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
+            chains.append({
+                "source_id": warehouse_id, "source_name": source["name"],
+                "source_x": source["x"], "source_y": source["y"],
+                "cargo_id": cargo_id, "cargo_name": cargo_names.get(cargo_id, str(cargo_id)),
+                "produced_year": source["produced_year"], "max_prod_year": source["max_prod_year"],
+                "shipped_year": source["shipped_year"], "source_stock": source["stock"],
+                "source_capacity": source["capacity"], "candidates": candidates,
+                "source_kind": "port_warehouse",
+            })
+            output_count += 1
+            destination_count += len(candidates)
+
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
     # Only unassigned routes remain in the potential-route list.
     return {"chains": chains, "active_routes": active_routes, "summary": {
