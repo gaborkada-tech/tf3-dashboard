@@ -1149,31 +1149,17 @@ def api_vehicle_needs(q: dict) -> dict:
             # the bootstrap fleet rather than inventing a trip frequency.
             annual_flow = sum(x["flow_year"] for x in cargo_advice)
             annual_shipped = sum(x["shipped_year"] for x in cargo_advice)
-            per_ship_throughput = annual_shipped / len(ships) if ships else 0
-            required_count = (max(1, int(math.ceil(annual_flow / per_ship_throughput)))
-                              if per_ship_throughput > 0 and annual_flow > 0 else len(ships))
-            buy_count = max(0, required_count - len(ships))
-            sell_candidates = rows("""SELECT v.vehicle_id, v.name
-                                      FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
-                                      WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
-                                        AND (v.carrier='WATER' OR v.icon_type='Ship')
-                                        AND vs.state='EN_ROUTE' AND COALESCE(vs.speed_ms,0)>0
-                                        AND COALESCE(vs.load,0)=0
-                                      ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
-                                   (gid, vsid, line_id))
+            # shipped_year is an industry-wide total, not a measurement for this
+            # particular ship line. Dividing it by this line's ship count can make
+            # an unrelated route look overstaffed and trigger false sell advice.
+            # Until line-specific ship throughput is exported, retain the current
+            # fleet and show the connected cargo flow for review; do not buy or sell.
+            per_ship_throughput = 0.0
+            required_count = len(ships)
+            buy_count = 0
             sell_vehicles = []
             sell_ids = []
-            for candidate in sell_candidates:
-                if len(ships) - len(sell_vehicles) <= required_count:
-                    break
-                sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
-                sell_ids.append(int(candidate["vehicle_id"]))
-            if sell_vehicles:
-                recommendation = "sell"
-            elif buy_count:
-                recommendation = "buy"
-            else:
-                recommendation = "ok"
+            recommendation = "review" if cargo_advice else "ok"
 
             models: dict[str, list] = {}
             for ship in ships:
@@ -1189,8 +1175,8 @@ def api_vehicle_needs(q: dict) -> dict:
             stock_capacity = sum(c["stock_capacity"] for c in cargo_advice)
             reason_text = (
                 f"{' + '.join(producers) or 'Producer'} → {' + '.join(receivers) or 'Receiver'}; "
-                f"annual flow {annual_flow:.0f}, shipped {annual_shipped:.0f}/year; "
-                f"estimated fleet {required_count} ship(s) from observed throughput."
+                f"annual flow {annual_flow:.0f}, producer-wide shipped {annual_shipped:.0f}/year; "
+                "ship-line throughput is unavailable, so the current fleet is retained."
                 if cargo_advice else
                 "No matching producer and cargo-specific receiver found at the line's port stops."
             )
@@ -2323,7 +2309,30 @@ def api_supply_chain(q: dict) -> dict:
                 if "fish" in cargo_keys.get(cid, "")
                 or ("oil" in cargo_keys.get(cid, "") and "fuel" not in cargo_keys.get(cid, ""))
             }
-            stops = stops_by_line.get(line_id, [])
+            stops = [dict(st) for st in stops_by_line.get(line_id, [])]
+            # Use the raw stop name even when the station join produced a row
+            # with no useful name/catchment. Fish farms and some direct port
+            # consumers have no stock_list, so their exact stop name is the
+            # only reliable identity available.
+            raw_by_index = {
+                int(st.get("stop_index") or 0): st
+                for st in raw_stops_by_line.get(line_id, [])
+            }
+            merged_stops = {}
+            for st in stops:
+                idx = int(st.get("stop_index") or 0)
+                raw = raw_by_index.get(idx, {})
+                if not st.get("stop_name") and raw.get("name"):
+                    st["stop_name"] = raw["name"]
+                merged_stops[idx] = st
+            for idx, raw in raw_by_index.items():
+                if idx not in merged_stops:
+                    merged_stops[idx] = {
+                        "stop_index": idx, "station_name": "",
+                        "stop_name": raw.get("name") or "", "stock_ids": set(),
+                        "town_id": None,
+                    }
+            stops = [merged_stops[idx] for idx in sorted(merged_stops)]
             if not carried or len(stops) < 2:
                 continue
             for cargo_id in carried:
