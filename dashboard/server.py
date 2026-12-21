@@ -2201,15 +2201,13 @@ def api_supply_chain(q: dict) -> dict:
         # hide its direct producer chain: the rail source is the warehouse, not the
         # upstream fish farm/industry. Keep the aggregate producer figures on the
         # warehouse chain itself.
-        port_mapped_producer_cargos = {
-            (producer_id, cargo_id)
-            for (_, cargo_id), port_source in port_sources.items()
-            for producer_id in port_source["producer_ids"]
-        }
+        port_mapped_producer_cargos = set()
 
         for (warehouse_id, cargo_id), port_source in port_sources.items():
             if not port_source["producer_ids"] or port_source["x"] is None or port_source["y"] is None:
                 continue
+            port_mapped_producer_cargos.update(
+                (producer_id, cargo_id) for producer_id in port_source["producer_ids"])
             source = port_source
             candidates = []
             for target in industry_receivers.get(cargo_id, []):
