@@ -2166,8 +2166,32 @@ def api_supply_chain(q: dict) -> dict:
             } for st in stops_by_line.get(line_id, [])]
             for line_id in sorted(ship_line_ids)
         }
+        # Keep raw stop references as well: the station join above can hide a stop
+        # when station_group / station identifiers do not match the exported station row.
+        raw_ship_stops = rows("""SELECT line_id, stop_index, station_group, station, name
+                                 FROM line_stop WHERE game_id=? AND line_id IN (%s)
+                                   AND gone IS NULL ORDER BY line_id, stop_index""" %
+                               (",".join("?" for _ in ship_line_ids) or "NULL"),
+                               (gid, *sorted(ship_line_ids)))
+        port_debug["raw_line_stops"] = raw_ship_stops
         industry_meta = rows("""SELECT industry_id, name, stock_list, is_warehouse
                                 FROM industry WHERE game_id=? AND gone IS NULL""", (gid,))
+        catch_stock_ids = sorted({stock_id for stops in stops_by_line.values()
+                                  for st in stops for stock_id in st.get("stock_ids", set())})
+        catch_id_set = set(catch_stock_ids)
+        port_debug["catch_stock_matches"] = [
+            {"industry_id": r.get("industry_id"), "name": r.get("name"),
+             "stock_list": r.get("stock_list"), "is_warehouse": r.get("is_warehouse")}
+            for r in industry_meta if r.get("stock_list") is not None
+            and int(r["stock_list"]) in catch_id_set
+        ]
+        port_debug["fish_producers"] = [{
+            "industry_id": r.get("industry_id"), "name": r.get("name"),
+            "stock_list": r.get("stock_list"), "cargo_id": r.get("cargo_id"),
+            "direction": r.get("direction"), "produced_year": r.get("produced_year"),
+            "max_prod_year": r.get("max_prod_year")
+        } for r in cargo_rows if int(r.get("cargo_id") or -1) == 6
+           and r.get("direction") == "out" and float(r.get("max_prod_year") or 0) > 0]
         producers_by_stock: dict[int, list[dict]] = {}
         warehouses_by_stock: dict[int, list[dict]] = {}
         for meta in industry_meta:
