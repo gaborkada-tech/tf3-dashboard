@@ -971,6 +971,11 @@ def api_vehicle_needs(q: dict) -> dict:
         summary["shrink"] += int(bool(train_line.get("shrink_vehicles")))
         summary["shrink_carriages"] += int(train_line.get("shrink_carriages") or 0)
 
+    # Reuse the active rail/warehouse assignments: a port warehouse may unload to a
+    # connected rail receiver instead of a consumer located directly beside the port.
+    supply = api_supply_chain(q)
+    port_rail_routes = supply.get("active_routes") or []
+
     # Cargo ships use the complete producer -> port -> receiver chain.
     # Only fish and crude oil are enabled for this first version; other cargoes
     # remain available for a future extension.
@@ -1089,12 +1094,30 @@ def api_vehicle_needs(q: dict) -> dict:
                             elif item.get("direction") == "in":
                                 annual_need = max(float(item.get("max_cons_year") or 0),
                                                   float(item.get("consumed_year") or 0))
+                                annual_need = max(0.0, float(item.get("max_cons_year") or 0)
+                                                  - float(item.get("delivered_year") or 0))
                                 if annual_need > 0:
                                     receivers[iid] = {"name": item.get("name"), "demand": annual_need}
                     for town_id in stop_towns.get(group, set()):
                         town = town_need.get((town_id, cargo_id))
                         if town:
                             receivers[-town_id] = {"name": town.get("name"), "demand": town["demand"]}
+                    # A warehouse is not itself a consumer. Follow its already active
+                    # onward rail routes and attach only the actual cargo-specific targets.
+                    for warehouse_id in stop_industries.get(group, set()):
+                        warehouse = next((x for x in cargo_by_industry.get(warehouse_id, [])
+                                          if int(x["cargo_id"]) == cargo_id and x.get("is_warehouse")), None)
+                        if not warehouse:
+                            continue
+                        for route in port_rail_routes:
+                            if int(route.get("source_id") or 0) != warehouse_id or int(route.get("cargo_id") or 0) != cargo_id:
+                                continue
+                            target_name = route.get("target_name")
+                            if target_name:
+                                target_key = (str(route.get("target_kind") or "target"), int(route.get("target_id") or 0))
+                                receivers[-(abs(hash(target_key)) % 1000000000 + 1)] = {
+                                    "name": target_name, "demand": max(0.0, float(route.get("annual_flow") or 0))
+                                }
 
                 if not producers or not receivers:
                     continue
@@ -1205,7 +1228,6 @@ def api_vehicle_needs(q: dict) -> dict:
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
     # Freight consist changes are surfaced here as well as on the Supply Chain tab.
     # The helper is defined later in this module but is available when requests execute.
-    supply = api_supply_chain(q)
     freight_adjustments = [
         route for route in (supply.get("active_routes") or [])
         if (route.get("adjustment") or {}).get("status") in ("increase", "decrease")
