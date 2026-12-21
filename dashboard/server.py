@@ -2311,7 +2311,7 @@ def api_supply_chain(q: dict) -> dict:
             (warehouse_by_stock if meta.get("is_warehouse") else industry_by_stock).setdefault(stock_id, []).append(meta)
 
         def stop_matches_industry(stop: dict, industry: dict) -> bool:
-            stock_id = industry.get("stock_list")
+            stock_id = industry_stock.get(int(industry.get("industry_id") or -1))
             if stock_id is not None and int(stock_id) in (stop.get("stock_ids") or set()):
                 return True
             name = normalize_stop_name(industry.get("name"))
@@ -2346,9 +2346,12 @@ def api_supply_chain(q: dict) -> dict:
                         # Warehouses receive the physical cargo at the port, even though
                         # they are not final consumers.
                         for stock_id in target_stop.get("stock_ids") or set():
-                            targets.extend(warehouse_by_stock.get(int(stock_id), []))
+                            targets.extend(
+                                w for w in warehouse_by_stock.get(int(stock_id), [])
+                                if (int(w["industry_id"]), cargo_id) in warehouse_cargo
+                            )
                         targets.extend(t for t in receivers if stop_matches_industry(target_stop, t))
-                        for town_id in target_stop.get("town_ids") or []:
+                        for town_id in ([target_stop.get("town_id")] if target_stop.get("town_id") is not None else []):
                             town = next((t for t in town_receivers.get(cargo_id, [])
                                          if int(t.get("target_id") or -1) == int(town_id)), None)
                             if town:
