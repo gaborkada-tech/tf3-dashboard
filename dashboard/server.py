@@ -2284,6 +2284,107 @@ def api_supply_chain(q: dict) -> dict:
         } for source in port_sources.values()]
         port_debug["port_source_count"] = len(port_sources)
 
+        # Ship lines are active freight routes too. Match producer and receiver
+        # catchments on different stops, using only cargo configured on that line.
+        # A warehouse is a valid receiving endpoint; its onward rail route remains
+        # a separate active route and is not inferred from proximity.
+        ship_line_meta = {int(line["line_id"]): line for line in active_lines}
+        ship_vehicle_counts: dict[int, int] = {}
+        ship_vehicle_capacity: dict[int, float] = {}
+        for vehicle in ship_vehicle_rows:
+            if vehicle.get("line_id") is None:
+                continue
+            lid = int(vehicle["line_id"])
+            ship_vehicle_counts[lid] = ship_vehicle_counts.get(lid, 0) + 1
+            ship_vehicle_capacity[lid] = ship_vehicle_capacity.get(lid, 0.0) + float(vehicle.get("capacity") or 0)
+        cargo_by_id = {int(r["cargo_id"]): r for r in cargo_rows}
+        receiver_rows_by_cargo: dict[int, list[dict]] = {}
+        for target in cargo_rows:
+            if target.get("direction") == "in":
+                receiver_rows_by_cargo.setdefault(int(target["cargo_id"]), []).append(target)
+        warehouse_by_stock: dict[int, list[dict]] = {}
+        industry_by_stock: dict[int, list[dict]] = {}
+        for meta in industry_meta:
+            if meta.get("stock_list") is None:
+                continue
+            stock_id = int(meta["stock_list"])
+            (warehouse_by_stock if meta.get("is_warehouse") else industry_by_stock).setdefault(stock_id, []).append(meta)
+
+        def stop_matches_industry(stop: dict, industry: dict) -> bool:
+            stock_id = industry.get("stock_list")
+            if stock_id is not None and int(stock_id) in (stop.get("stock_ids") or set()):
+                return True
+            name = normalize_stop_name(industry.get("name"))
+            stop_name = normalize_stop_name(
+                (stop.get("station_name") or "") + " " + (stop.get("stop_name") or ""))
+            return bool(name and name in stop_name)
+
+        for line_id in sorted(ship_line_ids):
+            carried = ship_cargos.get(line_id, set()) & {
+                cid for cid, meta in cargo_by_id.items()
+                if "fish" in str(meta.get("key") or "").casefold()
+                or ("oil" in str(meta.get("key") or "").casefold()
+                    and "fuel" not in str(meta.get("key") or "").casefold())
+            }
+            stops = stops_by_line.get(line_id, [])
+            if not carried or len(stops) < 2:
+                continue
+            for cargo_id in carried:
+                producers = [r for r in cargo_rows
+                             if int(r["cargo_id"]) == cargo_id and r.get("direction") == "out"
+                             and float(r.get("max_prod_year") or 0) > 0]
+                receivers = receiver_rows_by_cargo.get(cargo_id, [])
+                for source_stop in stops:
+                    source_producers = [p for p in producers
+                                        if stop_matches_industry(source_stop, p)]
+                    if not source_producers:
+                        continue
+                    for target_stop in stops:
+                        if int(target_stop.get("stop_index") or 0) == int(source_stop.get("stop_index") or 0):
+                            continue
+                        targets = []
+                        # Warehouses receive the physical cargo at the port, even though
+                        # they are not final consumers.
+                        for stock_id in target_stop.get("stock_ids") or set():
+                            targets.extend(warehouse_by_stock.get(int(stock_id), []))
+                        targets.extend(t for t in receivers if stop_matches_industry(target_stop, t))
+                        for town_id in target_stop.get("town_ids") or []:
+                            town = next((t for t in town_receivers.get(cargo_id, [])
+                                         if int(t.get("target_id") or -1) == int(town_id)), None)
+                            if town:
+                                targets.append({"industry_id": town["target_id"], "name": town["target_name"],
+                                                "is_warehouse": False, "_town": True})
+                        for target in targets:
+                            target_id = int(target.get("industry_id") or -1)
+                            for producer in source_producers:
+                                source_id = int(producer["industry_id"])
+                                if source_id == target_id:
+                                    continue
+                                active_routes.append({
+                                    "line_id": line_id,
+                                    "line_name": ship_line_meta.get(line_id, {}).get("name"),
+                                    "vehicle_count": ship_vehicle_counts.get(line_id, 0),
+                                    "source_id": source_id,
+                                    "source_name": producer.get("name"),
+                                    "cargo_id": cargo_id,
+                                    "cargo_name": cargo_names.get(cargo_id, str(cargo_id)),
+                                    "target_kind": "town" if target.get("_town") else "industry",
+                                    "target_id": target_id,
+                                    "target_name": target.get("name"),
+                                    "max_frequency_s": ship_line_meta.get(line_id, {}).get("max_frequency"),
+                                    "annual_flow": min(float(producer.get("produced_year") or 0)
+                                                       or float(producer.get("max_prod_year") or 0),
+                                                       float(target.get("max_cons_year") or 0)
+                                                       - float(target.get("delivered_year") or 0))
+                                                   if not target.get("is_warehouse") and not target.get("_town")
+                                                   else float(producer.get("produced_year") or 0)
+                                                        or float(producer.get("max_prod_year") or 0),
+                                    "actual_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
+                                    "delivery_observed": float(producer.get("shipped_year") or 0) > 0,
+                                    "adjustment": {"status": "waiting_for_first_delivery"},
+                                    "transport_type": "SHIP",
+                                })
+
         # Once an industry/cargo is represented by a connected port warehouse,
         # hide its direct producer chain: the rail source is the warehouse, not the
         # upstream fish farm/industry. Keep the aggregate producer figures on the
