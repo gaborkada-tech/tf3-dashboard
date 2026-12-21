@@ -2197,6 +2197,16 @@ def api_supply_chain(q: dict) -> dict:
                                 source["y"] = next((r.get("y") for r in warehouse_rows
                                                     if int(r["industry_id"]) == key[0]), None)
 
+        # Once an industry/cargo is represented by a connected port warehouse,
+        # hide its direct producer chain: the rail source is the warehouse, not the
+        # upstream fish farm/industry. Keep the aggregate producer figures on the
+        # warehouse chain itself.
+        port_mapped_producer_cargos = {
+            (producer_id, cargo_id)
+            for (_, cargo_id), port_source in port_sources.items()
+            for producer_id in port_source["producer_ids"]
+        }
+
         for (warehouse_id, cargo_id), port_source in port_sources.items():
             if not port_source["producer_ids"] or port_source["x"] is None or port_source["y"] is None:
                 continue
@@ -2269,6 +2279,14 @@ def api_supply_chain(q: dict) -> dict:
             })
             output_count += 1
             destination_count += len(candidates)
+
+    # Suppress the upstream industry's ordinary chain only when a matching
+    # connected port warehouse source was actually constructed.
+    if "port_mapped_producer_cargos" in locals() and port_mapped_producer_cargos:
+        chains = [
+            chain for chain in chains
+            if (int(chain["source_id"]), int(chain["cargo_id"])) not in port_mapped_producer_cargos
+        ]
 
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
     # Only unassigned routes remain in the potential-route list.
