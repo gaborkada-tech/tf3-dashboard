@@ -1092,8 +1092,6 @@ def api_vehicle_needs(q: dict) -> dict:
                             if item.get("direction") == "out" and float(item.get("max_prod_year") or 0) > 0:
                                 producers[iid] = item
                             elif item.get("direction") == "in":
-                                annual_need = max(float(item.get("max_cons_year") or 0),
-                                                  float(item.get("consumed_year") or 0))
                                 annual_need = max(0.0, float(item.get("max_cons_year") or 0)
                                                   - float(item.get("delivered_year") or 0))
                                 if annual_need > 0:
@@ -1115,7 +1113,7 @@ def api_vehicle_needs(q: dict) -> dict:
                             target_name = route.get("target_name")
                             if target_name:
                                 target_key = (str(route.get("target_kind") or "target"), int(route.get("target_id") or 0))
-                                receivers[-(abs(hash(target_key)) % 1000000000 + 1)] = {
+                                receivers[(warehouse_id, target_key)] = {
                                     "name": target_name, "demand": max(0.0, float(route.get("annual_flow") or 0))
                                 }
 
