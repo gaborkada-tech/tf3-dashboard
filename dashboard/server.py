@@ -1758,7 +1758,7 @@ def api_supply_chain(q: dict) -> dict:
                             AND ls.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_state x
                               JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=l.line_id AND sx.game_id=l.game_id)
                           WHERE l.game_id=? AND l.gone IS NULL""", (gid,))
-    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.capacity, v.capacities
+    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.icon_type, v.capacity, v.capacities
                               FROM vehicle_state vs JOIN vehicle v ON v.game_id=? AND v.vehicle_id=vs.vehicle_id
                               WHERE vs.snapshot_id=(SELECT MAX(x.snapshot_id) FROM vehicle_state x
                                 JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?)
@@ -2113,7 +2113,10 @@ def api_supply_chain(q: dict) -> dict:
     # and the line carries the producer's output cargo.
     ship_line_ids = {
         int(v["line_id"]) for v in active_vehicles
-        if v.get("line_id") is not None and str(v.get("carrier") or "").upper() in ("WATER", "SHIP")
+        if v.get("line_id") is not None and (
+            str(v.get("carrier") or "").upper() in ("WATER", "SHIP")
+            or str(v.get("icon_type") or "").casefold() == "ship"
+        )
     }
     if ship_line_ids:
         placeholders = ",".join("?" for _ in ship_line_ids)
