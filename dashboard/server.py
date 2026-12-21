@@ -971,8 +971,9 @@ def api_vehicle_needs(q: dict) -> dict:
         summary["shrink"] += int(bool(train_line.get("shrink_vehicles")))
         summary["shrink_carriages"] += int(train_line.get("shrink_carriages") or 0)
 
-    # Ships are always included. Cargo-line advice is based on the industry's own output
-    # stock and production/shipping figures, not thrown_away_cargo (which describes failed unloading).
+    # Cargo ships use the complete producer -> port -> receiver chain.
+    # Only fish and crude oil are enabled for this first version; other cargoes
+    # remain available for a future extension.
     ship_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.model_key, v.capacity,
                                vs.state, vs.speed_ms, vs.load
                         FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
@@ -990,175 +991,169 @@ def api_vehicle_needs(q: dict) -> dict:
                                SELECT MAX(x.snapshot_id) FROM line_capacity x
                                JOIN snapshot sy USING(snapshot_id)
                                WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,)):
-            line_cargo.setdefault(cap["line_id"], set()).add(cap["cargo_id"])
-        cargo_keys = {r["cargo_id"]: r["key"] for r in rows(
-            "SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
+            line_cargo.setdefault(cap["line_id"], set()).add(int(cap["cargo_id"]))
+        cargo_rows = rows("SELECT cargo_id, name, key FROM cargo_type WHERE game_id=?", (gid,))
+        cargo_keys = {int(r["cargo_id"]): (r.get("key") or "").casefold() for r in cargo_rows}
+        cargo_names = {int(r["cargo_id"]): r.get("name") for r in cargo_rows}
+        eligible_keys = {"fish", "crude_oil", "crudeoil", "oil"}
+        eligible_cargo = {cid for cid, key in cargo_keys.items()
+                          if key in eligible_keys or ("fish" in key) or ("oil" in key and "fuel" not in key)}
 
-        # Read current output piles from both industries and warehouses. Warehouse stock
-        # has already been resolved to real cargo IDs by the mod's stock_probe export.
-        current_industry_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, i.is_warehouse,
-                                              ic.cargo_id, ic.produced_year, ic.shipped_year, ic.stock, ic.capacity
-                                       FROM industry_cargo ic
-                                       JOIN industry i ON i.game_id=? AND i.industry_id=ic.industry_id
-                                       WHERE ic.snapshot_id=? AND ic.direction='out' AND i.gone IS NULL""",
-                                    (gid, industry_sid))
-        industry_current: dict[tuple[int, int], dict] = {}
-        industry_by_stock_list: dict[int, list[tuple[int, int]]] = {}
-        industry_by_name: dict[str, list[tuple[int, int]]] = {}
-        for item in current_industry_rows:
-            key = (int(item["industry_id"]), int(item["cargo_id"]))
-            industry_current[key] = item
-            stock_list = item.get("stock_list")
-            if stock_list is not None:
-                industry_by_stock_list.setdefault(int(stock_list), []).append(key)
+        # Resolve each line stop to the industries in its catchment. This includes
+        # direct consumers beside a port as well as warehouses used for onward rail.
+        all_cargo_rows = rows("""SELECT i.industry_id, i.name, i.stock_list, i.is_warehouse,
+                                       ic.cargo_id, ic.direction, ic.produced_year, ic.max_prod_year,
+                                       ic.shipped_year, ic.stock, ic.capacity,
+                                       ic.consumed_year, ic.max_cons_year, ic.delivered_year
+                                FROM industry_cargo ic
+                                JOIN industry i ON i.game_id=? AND i.industry_id=ic.industry_id
+                                WHERE ic.snapshot_id=? AND i.gone IS NULL""", (gid, industry_sid))
+        cargo_by_industry: dict[int, list[dict]] = {}
+        industry_by_stock_list: dict[int, set[int]] = {}
+        industry_by_name: dict[str, set[int]] = {}
+        for item in all_cargo_rows:
+            iid = int(item["industry_id"])
+            cargo_by_industry.setdefault(iid, []).append(item)
+            if item.get("stock_list") is not None:
+                industry_by_stock_list.setdefault(int(item["stock_list"]), set()).add(iid)
             name_key = (item.get("name") or "").strip().casefold()
             if name_key:
-                industry_by_name.setdefault(name_key, []).append(key)
+                industry_by_name.setdefault(name_key, set()).add(iid)
 
-        # A station group's catchment is the authoritative source set. Keep warehouse
-        # entries: several warehouses can be reached from one station, while another
-        # same-named warehouse with its own station remains outside this set.
         catch_by_group: dict[int, set[int]] = {}
-        for station in rows("SELECT station_group, catch FROM station WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL", (gid,)):
+        for station in rows("""SELECT station_group, catch FROM station
+                               WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL""", (gid,)):
             try:
                 catch = json.loads(station.get("catch") or "[]")
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
-            if not isinstance(catch, list):
-                continue
-            group = int(station["station_group"])
-            for entry in catch:
-                if not isinstance(entry, dict):
-                    continue
-                stock_list = entry.get("stock_list")
-                if stock_list is not None:
-                    catch_by_group.setdefault(group, set()).add(int(stock_list))
+            if isinstance(catch, list):
+                for entry in catch:
+                    if isinstance(entry, dict) and entry.get("stock_list") is not None:
+                        catch_by_group.setdefault(int(station["station_group"]), set()).add(
+                            int(entry["stock_list"]))
 
-        # Cache the all-time high of the *combined* stock for a station/cargo pair.
-        # The tuple of source IDs keeps independent station catchments separate.
-        max_stock_by_key: dict[tuple[tuple[int, ...], int], int] = {}
+        station_towns = {}
+        for station in rows("""SELECT station_group, town_id FROM station
+                               WHERE game_id=? AND gone IS NULL AND station_group IS NOT NULL
+                                 AND town_id IS NOT NULL""", (gid,)):
+            station_towns.setdefault(int(station["station_group"]), set()).add(int(station["town_id"]))
+
+        town_supply_sid_row = one("""SELECT MAX(ts.snapshot_id) sid FROM town_supply ts
+                                     JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?""", (gid,))
+        town_supply_sid = town_supply_sid_row["sid"] if town_supply_sid_row else None
+        town_supply = rows("""SELECT ts.town_id, ts.cargo_id, ts.v1 supplied, ts.v2 needed,
+                                     t.name town_name
+                              FROM town_supply ts JOIN town t ON t.game_id=? AND t.town_id=ts.town_id
+                              WHERE ts.snapshot_id=? AND ts.land_use=0""",
+                           (gid, town_supply_sid)) if town_supply_sid else []
+        town_need: dict[tuple[int, int], dict] = {}
+        for item in town_supply:
+            key = (int(item["town_id"]), int(item["cargo_id"]))
+            demand = max(0.0, float(item.get("needed") or 0) - float(item.get("supplied") or 0))
+            if demand > 0:
+                town_need[key] = {"name": item.get("town_name"), "demand": demand}
+
         ship_line_names = {r["line_id"]: r["name"] for r in rows(
             "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
-
         for line_id, ships in ship_by_line.items():
-            carried = line_cargo.get(line_id, set())
-            has_passengers = any(cargo_keys.get(cid) == "passengers" for cid in carried)
-            has_freight = any(cargo_keys.get(cid) != "passengers" for cid in carried)
-            mixed = has_passengers and has_freight
+            carried = line_cargo.get(line_id, set()) & eligible_cargo
+            if not carried:
+                # Passenger ships and cargo types not enabled yet are left untouched.
+                continue
+            line_stops = stop_by_line.get(line_id, [])
+            stop_industries: dict[int, set[int]] = {}
+            stop_towns: dict[int, set[int]] = {}
+            for stop in line_stops:
+                group = stop.get("station_group")
+                ids = set()
+                for stock_list in catch_by_group.get(group, set()):
+                    ids.update(industry_by_stock_list.get(stock_list, set()))
+                if not ids:
+                    ids.update(industry_by_name.get((stop.get("stop_name") or "").strip().casefold(), set()))
+                stop_industries[int(group or -1)] = ids
+                stop_towns[int(group or -1)] = station_towns.get(int(group or -1), set())
 
-            # For each cargo, use all caught warehouses when present; otherwise use
-            # the caught industry's output. This avoids counting an industry's source
-            # pile twice when its goods have been transferred into a warehouse.
-            matched_by_cargo: dict[int, set[int]] = {}
-            if has_freight:
-                for stop in stop_by_line.get(line_id, []):
-                    stock_lists = catch_by_group.get(stop.get("station_group"), set())
-                    stop_matches: list[tuple[int, int]] = []
-                    for stock_list in stock_lists:
-                        stop_matches.extend(industry_by_stock_list.get(stock_list, []))
-                    if not stop_matches:
-                        stop_key = (stop.get("stop_name") or "").strip().casefold()
-                        stop_matches = industry_by_name.get(stop_key, [])
-                    by_cargo: dict[int, list[tuple[int, int]]] = {}
-                    for key in stop_matches:
-                        if key[1] in carried:
-                            by_cargo.setdefault(key[1], []).append(key)
-                    for cargo_id, keys in by_cargo.items():
-                        warehouse_keys = [key for key in keys if industry_current[key].get("is_warehouse")]
-                        selected = warehouse_keys or [key for key in keys if not industry_current[key].get("is_warehouse")]
-                        bucket = matched_by_cargo.setdefault(cargo_id, set())
-                        bucket.update(key[0] for key in selected)
+            cargo_advice = []
+            for cargo_id in sorted(carried):
+                producers = {}
+                receivers = {}
+                for stop in line_stops:
+                    group = int(stop.get("station_group") or -1)
+                    for iid in stop_industries.get(group, set()):
+                        for item in cargo_by_industry.get(iid, []):
+                            if int(item["cargo_id"]) != cargo_id or item.get("is_warehouse"):
+                                continue
+                            if item.get("direction") == "out" and float(item.get("max_prod_year") or 0) > 0:
+                                producers[iid] = item
+                            elif item.get("direction") == "in":
+                                annual_need = max(float(item.get("max_cons_year") or 0),
+                                                  float(item.get("consumed_year") or 0))
+                                if annual_need > 0:
+                                    receivers[iid] = {"name": item.get("name"), "demand": annual_need}
+                    for town_id in stop_towns.get(group, set()):
+                        town = town_need.get((town_id, cargo_id))
+                        if town:
+                            receivers[-town_id] = {"name": town.get("name"), "demand": town["demand"]}
 
-            measurements = []
-            for cargo_id, ids_set in matched_by_cargo.items():
-                source_ids = tuple(sorted(ids_set))
-                items = [industry_current[(iid, cargo_id)] for iid in source_ids if (iid, cargo_id) in industry_current]
-                if not items:
+                if not producers or not receivers:
                     continue
-                stock = sum(int(item.get("stock") or 0) for item in items)
-                stock_capacity = sum(int(item.get("capacity") or 0) for item in items)
-                source_names = list(dict.fromkeys(item.get("name") or f"#{item['industry_id']}" for item in items))
-                source_name = " + ".join(source_names)
-                cache_key = (source_ids, cargo_id)
-                if cache_key not in max_stock_by_key:
-                    global_cache_key = (gid, source_ids, cargo_id)
-                    with _ship_stock_max_lock:
-                        cached = _ship_stock_max_cache.get(global_cache_key)
-                        placeholders = ",".join("?" for _ in source_ids)
-                        if cached is None:
-                            max_row = one(f"""SELECT MAX(total_stock) AS max_stock FROM (
-                                                 SELECT ic.snapshot_id, SUM(ic.stock) AS total_stock
-                                                 FROM industry_cargo ic
-                                                 JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
-                                                 WHERE s.game_id=? AND ic.snapshot_id<=?
-                                                   AND ic.industry_id IN ({placeholders})
-                                                   AND ic.cargo_id=? AND ic.direction='out'
-                                                 GROUP BY ic.snapshot_id)""",
-                                          (gid, industry_sid, *source_ids, cargo_id)) or {}
-                            max_stock = int(max_row["max_stock"] or 0)
-                        else:
-                            max_stock, last_snapshot_id = cached
-                            if industry_sid > last_snapshot_id:
-                                max_row = one(f"""SELECT MAX(total_stock) AS max_stock FROM (
-                                                     SELECT ic.snapshot_id, SUM(ic.stock) AS total_stock
-                                                     FROM industry_cargo ic
-                                                     JOIN snapshot s ON s.snapshot_id=ic.snapshot_id
-                                                     WHERE s.game_id=? AND ic.snapshot_id>? AND ic.snapshot_id<=?
-                                                       AND ic.industry_id IN ({placeholders})
-                                                       AND ic.cargo_id=? AND ic.direction='out'
-                                                     GROUP BY ic.snapshot_id)""",
-                                              (gid, last_snapshot_id, industry_sid, *source_ids, cargo_id)) or {}
-                                max_stock = max(max_stock, int(max_row["max_stock"] or 0))
-                        max_stock = max(max_stock, stock)
-                        _ship_stock_max_cache[global_cache_key] = (
-                            max_stock, max(industry_sid, cached[1]) if cached else industry_sid)
-                    max_stock_by_key[cache_key] = max_stock
-                max_stock = max_stock_by_key[cache_key]
-                produced_year = sum(float(item.get("produced_year") or 0) for item in items)
-                shipped_year = sum(float(item.get("shipped_year") or 0) for item in items)
-                stock_pct = stock / stock_capacity if stock_capacity > 0 else 0
-                measurements.append({
-                    "industry_id": source_ids[0], "source_ids": source_ids, "cargo_id": cargo_id,
-                    "industry_name": source_name, "stock": stock, "stock_capacity": stock_capacity,
-                    "max_stock": max_stock, "stock_pct": stock_pct,
-                    "produced_year": produced_year, "shipped_year": shipped_year,
-                    "pressure_active": max_stock > 0 and stock >= max_stock,
+                production = sum(max(float(p.get("max_prod_year") or 0),
+                                     float(p.get("produced_year") or 0)) for p in producers.values())
+                shipped = sum(float(p.get("shipped_year") or 0) for p in producers.values())
+                demand = sum(float(r.get("demand") or 0) for r in receivers.values())
+                flow = min(production, demand) if demand > 0 else 0
+                if flow <= 0:
+                    continue
+                cargo_advice.append({
+                    "cargo_id": cargo_id, "cargo_name": cargo_names.get(cargo_id) or str(cargo_id),
+                    "producer_names": list(dict.fromkeys(p.get("name") or f"#{iid}" for iid, p in producers.items())),
+                    "receiver_names": list(dict.fromkeys(r.get("name") or "?" for r in receivers.values())),
+                    "production_year": production, "demand_year": demand, "flow_year": flow,
+                    "shipped_year": shipped,
+                    "stock": sum(int(p.get("stock") or 0) for p in producers.values()),
+                    "stock_capacity": sum(int(p.get("capacity") or 0) for p in producers.values()),
                 })
-            pressure = max(measurements, key=lambda x: (x["stock_pct"], x["produced_year"] - x["shipped_year"])) if measurements else None
 
-            # Match the bus logic: a previous load > 0 on this same line proves that
-            # the vehicle has already transported cargo. An empty ship without that
-            # history is the single "new/unproven" ship we allow on the line.
-            unproven_empty_ships = rows("""SELECT v.vehicle_id, v.name
-                                           FROM vehicle v
-                                           JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
-                                           WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
-                                             AND (v.carrier='WATER' OR v.icon_type='Ship')
-                                             AND COALESCE(vs.load,0)=0
-                                             AND NOT EXISTS (
-                                                 SELECT 1
-                                                 FROM vehicle_state old
-                                                 JOIN snapshot os ON os.snapshot_id=old.snapshot_id
-                                                 WHERE os.game_id=v.game_id
-                                                   AND old.vehicle_id=v.vehicle_id
-                                                   AND old.line_id=vs.line_id
-                                                   AND COALESCE(old.load,0)>0
-                                             )
-                                           ORDER BY v.name, v.vehicle_id""", (gid, vsid, line_id))
-            # Latch the purchase request once the industry reaches its all-time
-            # stock record. A temporary dip (for example 300 -> 299) must not
-            # make the recommendation disappear. Clear it only after an empty
-            # ship with no previous cargo-load evidence is present on this line.
-            if pressure:
-                pending_key = (gid, line_id, pressure["source_ids"], pressure["cargo_id"])
-                with _ship_stock_max_lock:
-                    if unproven_empty_ships:
-                        _ship_purchase_pending.discard(pending_key)
-                    elif pressure["pressure_active"]:
-                        _ship_purchase_pending.add(pending_key)
-                    pressure["purchase_pending"] = pending_key in _ship_purchase_pending
+            if not cargo_advice:
+                # Keep the ship visible, but do not infer demand from proximity or
+                # from failed unloading. There is no actionable cargo flow to size.
+                cargo_advice = []
+
+            # A ship's observed annual throughput is the only grounded conversion
+            # from annual flow to fleet size. If no cargo has been shipped yet, retain
+            # the bootstrap fleet rather than inventing a trip frequency.
+            annual_flow = sum(x["flow_year"] for x in cargo_advice)
+            annual_shipped = sum(x["shipped_year"] for x in cargo_advice)
+            per_ship_throughput = annual_shipped / len(ships) if ships else 0
+            required_count = (max(1, int(math.ceil(annual_flow / per_ship_throughput)))
+                              if per_ship_throughput > 0 and annual_flow > 0 else len(ships))
+            buy_count = max(0, required_count - len(ships))
+            sell_candidates = rows("""SELECT v.vehicle_id, v.name
+                                      FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                      WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
+                                        AND (v.carrier='WATER' OR v.icon_type='Ship')
+                                        AND vs.state='EN_ROUTE' AND COALESCE(vs.speed_ms,0)>0
+                                        AND COALESCE(vs.load,0)=0
+                                        AND EXISTS (SELECT 1 FROM vehicle_state old
+                                                    JOIN snapshot os USING(snapshot_id)
+                                                    WHERE os.game_id=v.game_id AND old.vehicle_id=v.vehicle_id
+                                                      AND old.line_id=vs.line_id AND COALESCE(old.load,0)>0)
+                                      ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
+                                   (gid, vsid, line_id))
+            sell_vehicles = []
+            sell_ids = []
+            for candidate in sell_candidates:
+                if len(ships) - len(sell_vehicles) <= required_count:
+                    break
+                sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
+                sell_ids.append(int(candidate["vehicle_id"]))
+            if sell_vehicles:
+                recommendation = "sell"
+            elif buy_count:
+                recommendation = "buy"
             else:
-                pressure = None
+                recommendation = "ok"
 
             models: dict[str, list] = {}
             for ship in ships:
@@ -1167,67 +1162,44 @@ def api_vehicle_needs(q: dict) -> dict:
             preferred_key, preferred_ships = max(models.items(), key=lambda item: len(item[1]))
             preferred_model = preferred_ships[0].get("model") or preferred_key
             largest_capacity = max((int(x.get("capacity") or 0) for x in ships), default=0)
-
-            recommendation = "ok"
-            buy_count = 0
-            reason = "passenger" if not has_freight else "unmatched"
-            reason_text = ""
-
-            if mixed:
-                recommendation = "review"
-                reason = "mixed"
-                reason_text = "Passenger and cargo traffic share this line."
-            elif has_freight and pressure:
-                if pressure.get("purchase_pending") and not unproven_empty_ships:
-                    recommendation = "buy"
-                    buy_count = 1
-                    reason = "stock_record_high"
-                    reason_text = (
-                        f'{pressure["industry_name"]}: stock {pressure["stock"]}/'
-                        f'{pressure["stock_capacity"]} reached the all-time high '
-                        f'({pressure["max_stock"]}). Add one ship.'
-                    )
-                elif pressure.get("purchase_pending"):
-                    reason = "new_ship_already_assigned"
-                    reason_text = (
-                        f'{pressure["industry_name"]}: stock is at its all-time high, '
-                        'but one empty ship has not transported cargo yet.'
-                    )
-                else:
-                    reason = "below_record_high"
-                    reason_text = (
-                        f'{pressure["industry_name"]}: stock {pressure["stock"]} is below '
-                        f'the all-time high of {pressure["max_stock"]}.'
-                    )
-            elif has_freight:
-                reason = "unmatched"
-                reason_text = "Could not match this cargo line to current output stock in its station catchment."
-
+            producers = list(dict.fromkeys(n for c in cargo_advice for n in c["producer_names"]))
+            receivers = list(dict.fromkeys(n for c in cargo_advice for n in c["receiver_names"]))
+            cargo_labels = list(dict.fromkeys(c["cargo_name"] for c in cargo_advice))
+            stock = sum(c["stock"] for c in cargo_advice)
+            stock_capacity = sum(c["stock_capacity"] for c in cargo_advice)
+            reason_text = (
+                f"{' + '.join(producers) or 'Producer'} → {' + '.join(receivers) or 'Receiver'}; "
+                f"annual flow {annual_flow:.0f}, shipped {annual_shipped:.0f}/year; "
+                f"estimated fleet {required_count} ship(s) from observed throughput."
+                if cargo_advice else
+                "No matching producer and cargo-specific receiver found at the line's port stops."
+            )
             summary["buy"] += int(buy_count > 0)
+            summary["sell"] += int(bool(sell_vehicles))
             summary["buy_vehicles"] += buy_count
-            summary["ok"] += int(buy_count == 0)
+            summary["sell_vehicles"] += len(sell_vehicles)
+            summary["ok"] += int(recommendation == "ok")
             result.append({
                 "line_id": line_id, "line_name": ship_line_names.get(line_id) or f"#{line_id}",
-                "town_name": pressure.get("industry_name") if pressure else None, "vehicle_type": "SHIP",
+                "town_name": " + ".join(producers) if producers else None, "vehicle_type": "SHIP",
                 "vehicle_count": len(ships), "tram_count": len(ships),
                 "empty_moving": sum(1 for x in ships if x.get("state") == "EN_ROUTE"
                                     and (x.get("speed_ms") or 0) > 0 and (x.get("load") or 0) == 0),
                 "in_depot": sum(1 for x in ships if x.get("state") == "IN_DEPOT"),
-                "sell_vehicles": [], "buy_count": buy_count,
-                "stop_name": pressure.get("industry_name") if pressure else
-                             "mixed passenger/cargo" if mixed else "industry not matched" if has_freight else "passenger line",
-                "waiting": 0, "capacity": largest_capacity, "total_capacity": None,
-                "stock": pressure.get("stock") if pressure else None,
-                "stock_capacity": pressure.get("stock_capacity") if pressure else None,
-                "max_stock": pressure.get("max_stock") if pressure else None,
-                "unproven_empty_ships": len(unproven_empty_ships) if has_freight else 0,
-                "stock_pct": pressure.get("stock_pct") if pressure else None,
-                "produced_year": pressure.get("produced_year") if pressure else None,
-                "shipped_year": pressure.get("shipped_year") if pressure else None,
-                "stock_delta": None,
-                "stock_history_days": None,
+                "sell_vehicles": sell_vehicles, "sell_vehicle_ids": sell_ids, "buy_count": buy_count,
+                "stop_name": " → ".join(receivers) if receivers else "receiver not matched",
+                "waiting": 0, "capacity": largest_capacity, "total_capacity": sum(
+                    int(x.get("capacity") or 0) for x in ships),
+                "stock": stock, "stock_capacity": stock_capacity,
+                "stock_pct": stock / stock_capacity if stock_capacity else 0,
+                "produced_year": annual_flow, "shipped_year": annual_shipped,
+                "required_count": required_count, "annual_demand": sum(c["demand_year"] for c in cargo_advice),
+                "annual_flow": annual_flow, "cargo_names": cargo_labels,
+                "unproven_empty_ships": sum(1 for x in ships if x.get("state") != "IN_DEPOT"
+                                             and (x.get("load") or 0) == 0),
                 "recommendation": recommendation, "suggested_vehicle": preferred_model,
-                "reason": reason, "recommendation_reason": reason_text,
+                "reason": "cargo_chain" if cargo_advice else "unmatched",
+                "recommendation_reason": reason_text,
             })
     result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "shrink": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
