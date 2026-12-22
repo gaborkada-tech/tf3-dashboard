@@ -2741,6 +2741,52 @@ def api_supply_chain(q: dict) -> dict:
         stop["station_name"] = " / ".join(stop["dock_names"]) or (
             " / ".join(stop["station_names"]) or stop.get("stop_name"))
         stops_by_passenger_line.setdefault(lid, []).append(stop)
+    # The station join can omit a line_stop row when its station-group
+    # metadata is incomplete. The raw line_stop export is authoritative for the
+    # ordered route itself, so restore any missing endpoints and resolve their
+    # industries by exact stop name / cargo-dock catchment.
+    dock_by_group: dict[int, list[dict]] = {}
+    for dock in dock_rows:
+        if dock.get("station_group") is not None:
+            dock_by_group.setdefault(int(dock["station_group"]), []).append(dock)
+    for lid in pax_line_ids:
+        route_stops = stops_by_passenger_line.setdefault(lid, [])
+        resolved_indices = {int(stop["stop_index"]) for stop in route_stops}
+        for raw_stop in raw_stops_by_line.get(lid, []):
+            stop_index = int(raw_stop.get("stop_index") or 0)
+            if stop_index in resolved_indices:
+                continue
+            station_group = int(raw_stop.get("station_group") or -1)
+            dock_matches = dock_by_group.get(station_group, [])
+            industry_ids: set[int] = set()
+            for dock in dock_matches:
+                try:
+                    catch = json.loads(dock.get("catch") or "[]")
+                except (TypeError, ValueError):
+                    catch = []
+                for entry in (catch if isinstance(catch, list) else []):
+                    if isinstance(entry, dict) and entry.get("stock_list") is not None:
+                        try:
+                            industry_ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
+                        except (TypeError, ValueError):
+                            pass
+            raw_name = str(raw_stop.get("name") or "")
+            name_key = " ".join(raw_name.casefold().split())
+            if name_key:
+                industry_ids.update(industry_names.get(name_key, set()))
+            dock_names = [str(d.get("name")) for d in dock_matches if d.get("name")]
+            route_stops.append({
+                **raw_stop,
+                "stop_index": stop_index,
+                "station_group": station_group,
+                "industry_ids": industry_ids,
+                "station_names": dock_names or ([raw_name] if raw_name else []),
+                "dock_names": dock_names,
+                "has_cargo_dock": bool(dock_matches),
+                "station_name": " / ".join(dock_names) or raw_name,
+            })
+            resolved_indices.add(stop_index)
+
     for route_stops in stops_by_passenger_line.values():
         route_stops.sort(key=lambda x: int(x["stop_index"]))
 
