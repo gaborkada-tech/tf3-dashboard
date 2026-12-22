@@ -1144,22 +1144,68 @@ def api_vehicle_needs(q: dict) -> dict:
                 # from failed unloading. There is no actionable cargo flow to size.
                 cargo_advice = []
 
-            # A ship's observed annual throughput is the only grounded conversion
-            # from annual flow to fleet size. If no cargo has been shipped yet, retain
-            # the bootstrap fleet rather than inventing a trip frequency.
             annual_flow = sum(x["flow_year"] for x in cargo_advice)
             annual_shipped = sum(x["shipped_year"] for x in cargo_advice)
-            # shipped_year is an industry-wide total, not a measurement for this
-            # particular ship line. Dividing it by this line's ship count can make
-            # an unrelated route look overstaffed and trigger false sell advice.
-            # Until line-specific ship throughput is exported, retain the current
-            # fleet and show the connected cargo flow for review; do not buy or sell.
-            per_ship_throughput = 0.0
-            required_count = len(ships)
-            buy_count = 0
-            sell_vehicles = []
-            sell_ids = []
-            recommendation = "review" if cargo_advice else "ok"
+
+            # Estimate the ship cycle from the line's observed departure headway and
+            # current fleet size. This is independent of cargo unloading: the first
+            # delivery is not required to size the fleet.
+            ship_route = next((r for r in port_rail_routes
+                               if int(r.get("line_id") or 0) == int(line_id)
+                               and r.get("transport_type") == "SHIP"), {})
+            headway_s = float(ship_route.get("max_frequency_s") or 0)
+            current_cycle_s = headway_s * len(ships) if headway_s > 0 and ships else 0.0
+
+            model_rows = rows("""SELECT * FROM vehicle_model
+                                 WHERE game_id=? AND carrier='WATER'
+                                   AND (category IS NULL OR category <> 'placeholders')""", (gid,))
+            current_models = {str(m.get("key") or ""): m for m in model_rows}
+            current_speeds = [
+                float(current_models.get(str(x.get("model_key") or ""), {}).get("top_speed") or 0)
+                for x in ships
+            ]
+            current_speed = (sum(x for x in current_speeds if x > 0) /
+                             len([x for x in current_speeds if x > 0])) if any(x > 0 for x in current_speeds) else 0.0
+
+            eligible_ship_models = []
+            cargo_ids_for_line = [int(x["cargo_id"]) for x in cargo_advice]
+            for model in model_rows:
+                year_from = model.get("year_from")
+                year_to = model.get("year_to")
+                if year_from is not None and int(year_from) > int(game_year or 0):
+                    continue
+                if year_to is not None and int(year_to) < int(game_year or 0):
+                    continue
+                try:
+                    capacities = json.loads(model.get("capacities") or "{}")
+                except (TypeError, ValueError):
+                    capacities = {}
+                if not isinstance(capacities, dict):
+                    capacities = {}
+                cargo_caps = [float(capacities.get(str(cid)) or 0) for cid in cargo_ids_for_line]
+                # A candidate must carry every cargo assigned to this line.
+                if not cargo_caps or any(cap <= 0 for cap in cargo_caps):
+                    continue
+                capacity = min(cargo_caps)
+                speed = float(model.get("top_speed") or 0)
+                if capacity <= 0 or speed <= 0:
+                    continue
+                eligible_ship_models.append((model, capacity, speed))
+
+            best_ship = None
+            if cargo_advice and current_cycle_s > 0 and annual_flow > 0:
+                year_seconds = GAME_YEAR_MS / 1000.0
+                for model, capacity, speed in eligible_ship_models:
+                    # Scale the measured cycle by the candidate/current speed ratio.
+                    candidate_cycle_s = current_cycle_s * (current_speed / speed) if current_speed > 0 else current_cycle_s
+                    throughput_per_ship = capacity * year_seconds / candidate_cycle_s if candidate_cycle_s > 0 else 0
+                    if throughput_per_ship <= 0:
+                        continue
+                    count = max(1, int(math.ceil(annual_flow / throughput_per_ship)))
+                    total_throughput = count * throughput_per_ship
+                    score = (count, total_throughput - annual_flow, -speed, -capacity)
+                    if best_ship is None or score < best_ship[0]:
+                        best_ship = (score, model, capacity, speed, count, throughput_per_ship, candidate_cycle_s)
 
             models: dict[str, list] = {}
             for ship in ships:
@@ -1168,6 +1214,37 @@ def api_vehicle_needs(q: dict) -> dict:
             preferred_key, preferred_ships = max(models.items(), key=lambda item: len(item[1]))
             preferred_model = preferred_ships[0].get("model") or preferred_key
             largest_capacity = max((int(x.get("capacity") or 0) for x in ships), default=0)
+
+            if best_ship:
+                _, recommended_model, recommended_capacity, recommended_speed, required_count, per_ship_throughput, estimated_cycle_s = best_ship
+                preferred_model = recommended_model.get("name") or preferred_model
+                suggested_vehicle = f"{preferred_model} × {required_count}"
+                buy_count = max(0, required_count - len(ships))
+                sell_candidates = rows("""SELECT v.vehicle_id, v.name
+                                          FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                          WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
+                                            AND (v.carrier='WATER' OR v.icon_type='Ship')
+                                            AND vs.state='EN_ROUTE' AND COALESCE(vs.speed_ms,0)>0
+                                            AND COALESCE(vs.load,0)=0
+                                          ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
+                                       (gid, vsid, line_id))
+                sell_vehicles, sell_ids = [], []
+                for candidate in sell_candidates:
+                    if len(ships) - len(sell_vehicles) <= required_count:
+                        break
+                    sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
+                    sell_ids.append(int(candidate["vehicle_id"]))
+                recommendation = "sell" if sell_vehicles else "buy" if buy_count else "ok"
+            else:
+                required_count = len(ships)
+                buy_count = 0
+                sell_vehicles, sell_ids = [], []
+                per_ship_throughput = 0.0
+                estimated_cycle_s = 0.0
+                recommended_capacity = 0.0
+                recommended_speed = 0.0
+                suggested_vehicle = preferred_model
+                recommendation = "review" if cargo_advice else "ok"
             producers = list(dict.fromkeys(n for c in cargo_advice for n in c["producer_names"]))
             receivers = list(dict.fromkeys(n for c in cargo_advice for n in c["receiver_names"]))
             cargo_labels = list(dict.fromkeys(c["cargo_name"] for c in cargo_advice))
@@ -1175,10 +1252,13 @@ def api_vehicle_needs(q: dict) -> dict:
             stock_capacity = sum(c["stock_capacity"] for c in cargo_advice)
             reason_text = (
                 f"{' + '.join(producers) or 'Producer'} → {' + '.join(receivers) or 'Receiver'}; "
-                f"annual flow {annual_flow:.0f}, producer-wide shipped {annual_shipped:.0f}/year; "
-                "ship-line throughput is unavailable, so the current fleet is retained."
-                if cargo_advice else
-                "No matching producer and cargo-specific receiver found at the line's port stops."
+                f"annual flow {annual_flow:.0f}; estimated cycle {estimated_cycle_s:.1f}s; "
+                f"recommended fleet {required_count} × {preferred_model}. "
+                "Estimate uses line headway and ship speed; no first unload is required."
+                if cargo_advice and best_ship else
+                ("Cargo flow found, but no reliable line headway or compatible ship model is available for fleet sizing."
+                 if cargo_advice else
+                 "No matching producer and cargo-specific receiver found at the line's port stops.")
             )
             summary["buy"] += int(buy_count > 0)
             summary["sell"] += int(bool(sell_vehicles))
@@ -1201,9 +1281,15 @@ def api_vehicle_needs(q: dict) -> dict:
                 "produced_year": annual_flow, "shipped_year": annual_shipped,
                 "required_count": required_count, "annual_demand": sum(c["demand_year"] for c in cargo_advice),
                 "annual_flow": annual_flow, "cargo_names": cargo_labels,
+                "suggested_vehicle": suggested_vehicle,
+                "suggested_vehicle_count": required_count,
+                "suggested_vehicle_capacity": recommended_capacity,
+                "suggested_vehicle_speed": recommended_speed,
+                "estimated_cycle_s": estimated_cycle_s,
+                "line_headway_s": headway_s,
                 "unproven_empty_ships": sum(1 for x in ships if x.get("state") != "IN_DEPOT"
                                              and (x.get("load") or 0) == 0),
-                "recommendation": recommendation, "suggested_vehicle": preferred_model,
+                "recommendation": recommendation,
                 "reason": "cargo_chain" if cargo_advice else "unmatched",
                 "recommendation_reason": reason_text,
             })
