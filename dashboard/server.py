@@ -2780,31 +2780,52 @@ def api_supply_chain(q: dict) -> dict:
                     cargo_id = int(output["cargo_id"])
                     if cargo_id not in ship_cargo_ids or output.get("direction") != "out":
                         continue
-                    production = float(output.get("produced_year") or 0) or float(output.get("max_prod_year") or 0)
+                    max_production = float(output.get("max_prod_year") or 0)
+                    production = float(output.get("produced_year") or 0) or max_production
                     if production <= 0:
                         continue
                     for target_stop in route_stops:
                         if int(target_stop["stop_index"]) == int(source_stop["stop_index"]):
                             continue
-                        receivers = []
-                        for target_id in target_stop["industry_ids"]:
-                            if target_id == producer_id:
-                                continue
-                            target = next((x for x in by_industry.get(target_id, [])
-                                           if int(x["cargo_id"]) == cargo_id and x.get("direction") == "in"), None)
-                            if target:
-                                need = max(0.0, float(target.get("max_cons_year") or 0)
-                                           - float(target.get("delivered_year") or 0))
-                                if need > 0:
-                                    receivers.append((target.get("name"), need))
-                        town_id = target_stop.get("town_id")
-                        if town_id is not None:
-                            town_matches = [x for x in town_receivers.get(cargo_id, [])
-                                            if int(x.get("target_id") or 0) == int(town_id)]
-                            receivers.extend((x.get("target_name"), float(x.get("target_demand") or 0))
-                                             for x in town_matches if float(x.get("target_demand") or 0) > 0)
-                        demand = sum(x[1] for x in receivers)
-                        flow = min(production, demand) if demand > 0 else 0
+
+                        # A cargo-capable dock with a matching warehouse is a valid
+                        # transfer destination in its own right. Size the first leg
+                        # for the producer's full maximum output: the port is a buffer,
+                        # so neither its current free capacity nor current stock should
+                        # throttle the ship service recommendation.
+                        port_warehouses = []
+                        if target_stop.get("has_cargo_dock"):
+                            for target_id in target_stop["industry_ids"]:
+                                wh = warehouse_cargo.get((int(target_id), cargo_id))
+                                if wh is not None:
+                                    port_warehouses.append(wh)
+                        if port_warehouses:
+                            receivers = [(wh.get("name"), max_production)
+                                         for wh in port_warehouses if max_production > 0]
+                            demand = sum(x[1] for x in receivers)
+                            flow = max_production
+                            target_kind = "port_warehouse"
+                        else:
+                            receivers = []
+                            for target_id in target_stop["industry_ids"]:
+                                if target_id == producer_id:
+                                    continue
+                                target = next((x for x in by_industry.get(target_id, [])
+                                               if int(x["cargo_id"]) == cargo_id and x.get("direction") == "in"), None)
+                                if target:
+                                    need = max(0.0, float(target.get("max_cons_year") or 0)
+                                               - float(target.get("delivered_year") or 0))
+                                    if need > 0:
+                                        receivers.append((target.get("name"), need))
+                            town_id = target_stop.get("town_id")
+                            if town_id is not None:
+                                town_matches = [x for x in town_receivers.get(cargo_id, [])
+                                                if int(x.get("target_id") or 0) == int(town_id)]
+                                receivers.extend((x.get("target_name"), float(x.get("target_demand") or 0))
+                                                 for x in town_matches if float(x.get("target_demand") or 0) > 0)
+                            demand = sum(x[1] for x in receivers)
+                            flow = min(production, demand) if demand > 0 else 0
+                            target_kind = "receiver"
                         if flow <= 0:
                             continue
                         # Do not duplicate an already configured cargo ship route between
