@@ -3845,6 +3845,9 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         <h2>Cargo ship route recommendations <small class="muted">(using established passenger ship links)</small></h2>
         <table id="supply-chain-ship-recommendations" class="data"></table>
       </div>`);
+      // This card is created after the initial panel-layout pass. Register and position it now.
+      const panels = activeHost.closest(".panels");
+      if (panels && window.Layout?.apply) window.Layout.apply(panels);
     }
     const shipTable = $("#supply-chain-ship-recommendations");
     if (shipTable) {
