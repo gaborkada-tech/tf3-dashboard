@@ -3838,6 +3838,32 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   async function renderSupplyChain() {
     const d = await api("/api/supply_chain");
     const chains = d.chains || [], sum = d.summary || {};
+    const shipRecommendations = d.ship_recommendations || [];
+    const activeHost = $("#supply-chain-active-table")?.parentElement;
+    if (activeHost && !$("#supply-chain-ship-recommendations")) {
+      activeHost.insertAdjacentHTML("afterend", `<div class="card tablecard" data-panel="supply-chain-ship-recommendations" data-w="12" id="supply-chain-ship-card">
+        <h2>Cargo ship route recommendations <small class="muted">(using established passenger ship links)</small></h2>
+        <table id="supply-chain-ship-recommendations" class="data"></table>
+      </div>`);
+    }
+    const shipTable = $("#supply-chain-ship-recommendations");
+    if (shipTable) {
+      renderTable(shipTable, [
+        { key: "route_line_name", label: t("supply_chain_line"), icon: "line" },
+        { key: "source_name", label: t("supply_chain_source"), icon: "industry" },
+        { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
+        { key: "source_dock", label: "Loading dock" },
+        { key: "target_dock", label: "Unloading dock" },
+        { key: "target_name", label: t("supply_chain_target"), icon: "industry" },
+        { key: "flow_year", label: t("supply_chain_production"), num: true, render: x => int(x.flow_year) },
+        { key: "suggested_vehicle", label: "Recommended cargo ship", render: x => x.suggested_vehicle
+          ? `<b>${esc(x.suggested_vehicle)}</b> × ${int(x.suggested_vehicle_count)}<br><small class="muted">${int(x.suggested_vehicle_capacity)} ${esc(x.cargo_name)} / ship · ${x.estimated_cycle_s == null ? "cycle n/a" : num(x.estimated_cycle_s, 1) + " s cycle"}</small>`
+          : `<span class="muted">Route found; cycle or compatible model unavailable</span>` }
+      ], shipRecommendations, { defaultSort: "flow_year", defaultAsc: false, empty: {
+        icon: "ship", text: "No cargo ship routes can be recommended yet",
+        hint: "Build cargo-capable docks and establish passenger ship routes between them."
+      }});
+    }
     $("#supply-chain-summary").innerHTML = [
       ["buy", t("supply_chain_producers", { n: sum.producers || 0 })],
       ["buy", t("supply_chain_outputs", { n: sum.outputs || 0 })],
