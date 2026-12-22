@@ -2292,68 +2292,76 @@ def api_supply_chain(q: dict) -> dict:
         warehouse_cargo = {(int(w["industry_id"]), int(w["cargo_id"])): w for w in warehouse_rows}
         port_sources: dict[tuple[int, int], dict] = {}
         for line_id in ship_line_ids:
-            carried = ship_cargos.get(line_id, set())
-            if not carried:
-                continue
+            # Any active water route can establish the physical producer-to-port
+            # connection. Passenger lines carry cargo 0, so requiring their
+            # line_capacity cargo IDs here would incorrectly discard them.
             stops = list(stops_by_line.get(line_id, []))
-            # Include raw stop exports that were lost by the station join. These
-            # carry the stop's industry name even when station_group has no matching
-            # station row (and therefore no catchment stock IDs).
+            raw_by_index = {
+                int(raw_stop.get("stop_index") or 0): raw_stop
+                for raw_stop in raw_stops_by_line.get(line_id, [])
+            }
             known_indices = {int(st.get("stop_index") or 0) for st in stops}
             for raw_stop in raw_stops_by_line.get(line_id, []):
-                if int(raw_stop.get("stop_index") or 0) not in known_indices:
+                idx = int(raw_stop.get("stop_index") or 0)
+                if idx not in known_indices:
                     stops.append({
-                        "stop_index": raw_stop.get("stop_index"), "station_name": "",
+                        "stop_index": idx, "station_name": "",
                         "stop_name": raw_stop.get("name") or "", "stock_ids": set(),
                     })
+            for stop in stops:
+                raw_stop = raw_by_index.get(int(stop.get("stop_index") or 0), {})
+                if not stop.get("stop_name") and raw_stop.get("name"):
+                    stop["stop_name"] = raw_stop["name"]
+
             for port_stop in stops:
                 for warehouse_stock in port_stop["stock_ids"]:
                     for warehouse in warehouses_by_stock.get(warehouse_stock, []):
-                        for cargo_id in carried:
-                            wh_item = warehouse_cargo.get((int(warehouse["industry_id"]), cargo_id))
-                            if wh_item is None:
+                        warehouse_id = int(warehouse["industry_id"])
+                        for producer_stop in stops:
+                            if int(producer_stop.get("stop_index") or 0) == int(port_stop.get("stop_index") or 0):
                                 continue
-                            key = (int(warehouse["industry_id"]), cargo_id)
-                            source = port_sources.setdefault(key, {
-                                "industry_id": int(warehouse["industry_id"]),
-                                "name": warehouse.get("name") or f"#{warehouse['industry_id']}",
-                                "x": None, "y": None, "cargo_id": cargo_id,
-                                "stock": float(wh_item.get("stock") or 0),
-                                "capacity": wh_item.get("capacity"),
-                                "produced_year": 0.0, "max_prod_year": 0.0,
-                                "shipped_year": 0.0, "producer_ids": set(),
-                            })
-                            for producer_stop in stops:
-                                if producer_stop["stop_index"] == port_stop["stop_index"]:
+                            stop_producers = []
+                            for producer_stock in producer_stop["stock_ids"]:
+                                stop_producers.extend(producers_by_stock.get(producer_stock, []))
+                            stop_name = normalize_stop_name(
+                                producer_stop.get("station_name") or producer_stop.get("stop_name"))
+                            stop_producers.extend(producers_by_name.get(stop_name, []))
+                            for producer in stop_producers:
+                                cargo_id = int(producer.get("cargo_id") or -1)
+                                # Only associate cargo that this port warehouse
+                                # actually supports; passenger capacity is never
+                                # interpreted as cargo capacity or throughput.
+                                wh_item = warehouse_cargo.get((warehouse_id, cargo_id))
+                                if wh_item is None:
                                     continue
-                                stop_producers = []
-                                for producer_stock in producer_stop["stock_ids"]:
-                                    stop_producers.extend(producers_by_stock.get(producer_stock, []))
-                                stop_name = normalize_stop_name(
-                                    producer_stop.get("station_name") or producer_stop.get("stop_name"))
-                                stop_producers.extend(producers_by_name.get(stop_name, []))
-                                for producer in stop_producers:
-                                    if int(producer.get("cargo_id") or -1) != cargo_id:
-                                        continue
-                                    producer_id = int(producer["industry_id"])
-                                    if producer_id in source["producer_ids"]:
-                                        continue
-                                    output = next((r for r in by_industry.get(producer_id, [])
-                                                   if int(r["cargo_id"]) == cargo_id
-                                                   and r["direction"] == "out"
-                                                   and float(r.get("max_prod_year") or 0) > 0), None)
-                                    if output is None:
-                                        continue
-                                    source["producer_ids"].add(producer_id)
-                                    source["produced_year"] += float(output.get("produced_year") or 0)
-                                    source["max_prod_year"] += float(output.get("max_prod_year") or 0)
-                                    source["shipped_year"] += float(output.get("shipped_year") or 0)
-                            if source["producer_ids"]:
+                                producer_id = int(producer["industry_id"])
+                                key = (warehouse_id, cargo_id)
+                                source = port_sources.setdefault(key, {
+                                    "industry_id": warehouse_id,
+                                    "name": warehouse.get("name") or f"#{warehouse_id}",
+                                    "x": None, "y": None, "cargo_id": cargo_id,
+                                    "stock": float(wh_item.get("stock") or 0),
+                                    "capacity": wh_item.get("capacity"),
+                                    "produced_year": 0.0, "max_prod_year": 0.0,
+                                    "shipped_year": 0.0, "producer_ids": set(),
+                                })
+                                if producer_id in source["producer_ids"]:
+                                    continue
+                                output = next((r for r in by_industry.get(producer_id, [])
+                                               if int(r["cargo_id"]) == cargo_id
+                                               and r["direction"] == "out"
+                                               and float(r.get("max_prod_year") or 0) > 0), None)
+                                if output is None:
+                                    continue
+                                source["producer_ids"].add(producer_id)
+                                source["produced_year"] += float(output.get("produced_year") or 0)
+                                source["max_prod_year"] += float(output.get("max_prod_year") or 0)
+                                source["shipped_year"] += float(output.get("shipped_year") or 0)
                                 # Warehouse coordinates are the actual rail source location.
                                 source["x"] = next((r.get("x") for r in warehouse_rows
-                                                    if int(r["industry_id"]) == key[0]), None)
+                                                    if int(r["industry_id"]) == warehouse_id), None)
                                 source["y"] = next((r.get("y") for r in warehouse_rows
-                                                    if int(r["industry_id"]) == key[0]), None)
+                                                    if int(r["industry_id"]) == warehouse_id), None)
 
         port_debug["port_sources"] = [{
             "warehouse_id": source.get("industry_id"), "warehouse_name": source.get("name"),
@@ -2690,7 +2698,7 @@ def api_supply_chain(q: dict) -> dict:
     ship_line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name stop_name,
                                      ls.station_group, s.station_id, s.name station_name,
                                      s.town_id, s.x, s.y, s.catch, s.is_cargo
-                              FROM line_stop ls JOIN station s ON s.game_id=ls.game_id
+                              FROM line_stop ls LEFT JOIN station s ON s.game_id=ls.game_id
                                 AND s.station_group=ls.station_group
                               WHERE ls.game_id=? AND ls.gone IS NULL
                               ORDER BY ls.line_id, ls.stop_index, s.station_id""", (gid,))
