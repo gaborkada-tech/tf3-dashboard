@@ -2874,12 +2874,32 @@ def api_supply_chain(q: dict) -> dict:
                   if (int(chain["source_id"]), int(chain["cargo_id"])) not in port_attached_producer_cargos]
 
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
+    # Compact diagnostics make a missing route explainable without requiring a
+    # database dump: distinguish dock/catch detection from passenger-line detection.
+    ship_diagnostics = {
+        "cargo_dock_count": len(dock_rows),
+        "cargo_docks": [{
+            "station_id": int(d["station_id"]), "station_group": int(d["station_group"]),
+            "name": d.get("name"),
+            "catch_stock_lists": sorted(int(x["stock_list"]) for x in
+                (json.loads(d.get("catch") or "[]") if isinstance(d.get("catch"), str) else (d.get("catch") or []))
+                if isinstance(x, dict) and x.get("stock_list") is not None),
+        } for d in dock_rows],
+        "port_attached_producer_cargos": [
+            {"industry_id": iid, "cargo_id": cid} for iid, cid in sorted(port_attached_producer_cargos)
+        ],
+        "passenger_ship_lines": [{
+            "line_id": lid, "name": passenger_route_names.get(lid),
+            "ship_count": len(ship_vehicles_by_line.get(lid, [])),
+            "cargo_dock_stops": len(stops_by_passenger_line.get(lid, [])),
+        } for lid in sorted(pax_line_ids)],
+    }
     # Only unassigned routes remain in the potential-route list.
     return {"chains": chains, "active_routes": active_routes, "ship_recommendations": ship_recommendations, "summary": {
         "producers": len({c["source_id"] for c in chains}),
         "outputs": output_count, "destinations": destination_count,
         "active_routes": len(active_routes), "ship_recommendations": len(ship_recommendations),
-    }, "diagnostics": supply_chain_diagnostics}
+    }, "diagnostics": supply_chain_diagnostics, "ship_diagnostics": ship_diagnostics}
 
 
 def api_industry_history(q: dict) -> dict:
