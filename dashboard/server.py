@@ -612,6 +612,8 @@ def api_vehicle_needs(q: dict) -> dict:
         return {"lines": [], "summary": {"buy": 0, "sell": 0, "expand": 0, "expand_vehicles": 0, "buy_vehicles": 0, "sell_vehicles": 0, "ok": 0}, "empty": True}
     vsid = vehicle_sid["sid"]
     ssid = station_sid["sid"] if station_sid and station_sid["sid"] is not None else -1
+    game_year_row = one("SELECT year FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (gid,))
+    game_year = game_year_row["year"] if game_year_row else None
     # Industry cargo is exported on its own cadence, independently of vehicle snapshots.
     # Never assume both sections share a snapshot_id: use the latest industry-cargo snapshot
     # belonging to this game, or a valid ship line can briefly appear as "industry not matched".
@@ -2389,6 +2391,51 @@ def api_supply_chain(q: dict) -> dict:
                 (stop.get("station_name") or "") + " " + (stop.get("stop_name") or ""))
             return bool(name and name in stop_name)
 
+        ship_delivery_cache: dict[tuple[int, int, int], bool] = {}
+
+        def ship_line_delivery_observed(line_id: int, cargo_id: int, target_stop_index: int) -> bool:
+            cache_key = (int(line_id), int(cargo_id), int(target_stop_index))
+            if cache_key in ship_delivery_cache:
+                return ship_delivery_cache[cache_key]
+            vehicle_ids = [int(v["vehicle_id"]) for v in ship_vehicle_rows
+                           if int(v.get("line_id") or 0) == int(line_id)]
+            if not vehicle_ids:
+                ship_delivery_cache[cache_key] = False
+                return False
+            placeholders = ",".join("?" for _ in vehicle_ids)
+            history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id
+                               FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
+                               WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
+                               ORDER BY vs.vehicle_id, vs.snapshot_id""",
+                           (gid, *vehicle_ids))
+            previous: dict[int, tuple[float, int | None]] = {}
+            observed = False
+            cargo_key = str(int(cargo_id))
+            # line_stop indices are 1-based; vehicle_state.stop_index is 0-based.
+            target_index_zero = int(target_stop_index) - 1
+            for state in history:
+                vehicle_id = int(state["vehicle_id"])
+                try:
+                    cargo_map = json.loads(state.get("cargo") or "{}")
+                    amount = float(cargo_map.get(cargo_key, 0) or 0) if isinstance(cargo_map, dict) else 0.0
+                except (TypeError, ValueError):
+                    amount = 0.0
+                try:
+                    stop_index = int(state["stop_index"]) if state.get("stop_index") is not None else None
+                except (TypeError, ValueError):
+                    stop_index = None
+                old = previous.get(vehicle_id)
+                if old is not None:
+                    old_amount, old_stop = old
+                    if amount < old_amount and (
+                        stop_index == target_index_zero or old_stop == target_index_zero
+                    ):
+                        observed = True
+                        break
+                previous[vehicle_id] = (amount, stop_index)
+            ship_delivery_cache[cache_key] = observed
+            return observed
+
         for line_id in sorted(ship_line_ids):
             carried = ship_cargos.get(line_id, set()) & {
                 cid for cid, meta in cargo_by_id.items()
@@ -2475,10 +2522,11 @@ def api_supply_chain(q: dict) -> dict:
                                                    else float(producer.get("produced_year") or 0)
                                                         or float(producer.get("max_prod_year") or 0),
                                     "actual_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
-                                    # Producer-level shipped totals are not line-specific; do not
-                                    # claim this particular ship route has delivered yet.
-                                    "delivery_observed": False,
-                                    "adjustment": {"status": "waiting_for_first_delivery"},
+                                    "delivery_observed": ship_line_delivery_observed(
+                                        line_id, cargo_id, int(target_stop.get("stop_index") or 0)),
+                                    "adjustment": {"status": "ok"} if ship_line_delivery_observed(
+                                        line_id, cargo_id, int(target_stop.get("stop_index") or 0))
+                                        else {"status": "waiting_for_first_delivery"},
                                     "transport_type": "SHIP",
                                 })
 
