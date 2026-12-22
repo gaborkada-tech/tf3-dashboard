@@ -2686,6 +2686,16 @@ def api_supply_chain(q: dict) -> dict:
                                   WHERE sy.game_id=sx.game_id AND x.line_id=ls.line_id)""", (gid,))
     pax_line_ids = {int(x["line_id"]) for x in latest_line_state
                     if int(x.get("pax_total") or 0) > 0 or int(x.get("persons_on_line") or 0) > 0}
+    # Keep the route source strictly passenger-only. A mixed/cargo-configured
+    # ship line is not used as a passenger-network proxy.
+    cargo_configured_ship_lines = {int(x["line_id"]) for x in rows(
+        """SELECT DISTINCT lc.line_id FROM line_capacity lc
+           JOIN snapshot sx USING(snapshot_id)
+           WHERE sx.game_id=? AND lc.snapshot_id=(
+             SELECT MAX(x.snapshot_id) FROM line_capacity x
+             JOIN snapshot sy USING(snapshot_id)
+             WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,))}
+    pax_line_ids -= cargo_configured_ship_lines
     ship_vehicles_by_line: dict[int, list] = {}
     for v in active_vehicles:
         if v.get("line_id") is None:
