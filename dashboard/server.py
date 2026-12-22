@@ -2642,6 +2642,10 @@ def api_supply_chain(q: dict) -> dict:
     industry_names: dict[str, set[int]] = {}
     for meta in rows("""SELECT industry_id, name, stock_list FROM industry
                         WHERE game_id=? AND gone IS NULL""", (gid,)):
+        # station.catch stores stockList when available, but the exporter deliberately
+        # falls back to the industry entity id when stockList is nil (common for fish farms).
+        # Index both values so a dock catchment still resolves to its producer.
+        industry_by_stock.setdefault(int(meta["industry_id"]), set()).add(int(meta["industry_id"]))
         if meta.get("stock_list") is not None:
             industry_by_stock.setdefault(int(meta["stock_list"]), set()).add(int(meta["industry_id"]))
         name_key = " ".join(str(meta.get("name") or "").casefold().split())
@@ -2684,17 +2688,22 @@ def api_supply_chain(q: dict) -> dict:
                                   SELECT MAX(x.snapshot_id) FROM line_state x
                                   JOIN snapshot sy USING(snapshot_id)
                                   WHERE sy.game_id=sx.game_id AND x.line_id=ls.line_id)""", (gid,))
-    pax_line_ids = {int(x["line_id"]) for x in latest_line_state
-                    if int(x.get("pax_total") or 0) > 0 or int(x.get("persons_on_line") or 0) > 0}
-    # Keep the route source strictly passenger-only. A mixed/cargo-configured
-    # ship line is not used as a passenger-network proxy.
-    cargo_configured_ship_lines = {int(x["line_id"]) for x in rows(
-        """SELECT DISTINCT lc.line_id FROM line_capacity lc
-           JOIN snapshot sx USING(snapshot_id)
-           WHERE sx.game_id=? AND lc.snapshot_id=(
-             SELECT MAX(x.snapshot_id) FROM line_capacity x
-             JOIN snapshot sy USING(snapshot_id)
-             WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,))}
+    passenger_cargo_ids = {int(x["cargo_id"]) for x in rows(
+        "SELECT cargo_id FROM cargo_type WHERE game_id=? AND lower(COALESCE(key,''))='passengers'", (gid,))}
+    latest_capacity_rows = rows("""SELECT lc.line_id, lc.cargo_id FROM line_capacity lc
+                                   JOIN snapshot sx USING(snapshot_id)
+                                   WHERE sx.game_id=? AND lc.snapshot_id=(
+                                     SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                     JOIN snapshot sy USING(snapshot_id)
+                                     WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,))
+    # Identify passenger lines from their passenger cargo capacity, not from observed
+    # passenger counts (a newly created route can be empty) and not by treating every
+    # line_capacity row as freight (passengers have a capacity row too).
+    pax_line_ids = {int(x["line_id"]) for x in latest_capacity_rows
+                    if int(x["cargo_id"]) in passenger_cargo_ids}
+    cargo_configured_ship_lines = {int(x["line_id"]) for x in latest_capacity_rows
+                                   if int(x["cargo_id"]) not in passenger_cargo_ids}
+    # A mixed passenger/cargo line is not used as a proxy for a separate passenger route.
     pax_line_ids -= cargo_configured_ship_lines
     ship_vehicles_by_line: dict[int, list] = {}
     for v in active_vehicles:
@@ -2704,35 +2713,47 @@ def api_supply_chain(q: dict) -> dict:
             ship_vehicles_by_line.setdefault(int(v["line_id"]), []).append(v)
     pax_line_ids &= set(ship_vehicles_by_line)
     pax_line_state = {int(x["line_id"]): x for x in latest_line_state if int(x["line_id"]) in pax_line_ids}
+    # line_stop.station is a zero-based station index inside station_group, NOT a
+    # station_id. Resolve cargo docks by the shared station_group and merge all cargo
+    # terminals in that group into one logical route stop.
     ship_line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name stop_name,
-                                     s.station_group, s.name station_name, s.town_id,
-                                     s.x, s.y, s.catch, s.is_cargo
+                                     ls.station_group, s.station_id, s.name station_name,
+                                     s.town_id, s.x, s.y, s.catch, s.is_cargo
                               FROM line_stop ls JOIN station s ON s.game_id=ls.game_id
-                                AND (s.station_id=ls.station OR (ls.station IS NULL AND s.station_group=ls.station_group))
+                                AND s.station_group=ls.station_group AND s.is_cargo=1
                               WHERE ls.game_id=? AND ls.gone IS NULL
-                              ORDER BY ls.line_id, ls.stop_index""", (gid,))
-    stops_by_passenger_line: dict[int, list] = {}
+                              ORDER BY ls.line_id, ls.stop_index, s.station_id""", (gid,))
+    grouped_ship_stops: dict[tuple[int, int, int], dict] = {}
     for stop in ship_line_stops:
         lid = int(stop["line_id"])
-        if lid not in pax_line_ids or not stop.get("is_cargo"):
+        if lid not in pax_line_ids:
             continue
+        key = (lid, int(stop["stop_index"]), int(stop["station_group"]))
+        merged = grouped_ship_stops.setdefault(key, {
+            **stop, "industry_ids": set(), "dock_names": [],
+        })
+        dock_name = str(stop.get("station_name") or "")
+        if dock_name and dock_name not in merged["dock_names"]:
+            merged["dock_names"].append(dock_name)
         try:
             catch = json.loads(stop.get("catch") or "[]")
         except (TypeError, ValueError):
             catch = []
-        ids = set()
         for entry in (catch if isinstance(catch, list) else []):
             if isinstance(entry, dict) and entry.get("stock_list") is not None:
                 try:
-                    ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
+                    merged["industry_ids"].update(industry_by_stock.get(int(entry["stock_list"]), set()))
                 except (TypeError, ValueError):
                     pass
-        if not ids:
+    stops_by_passenger_line: dict[int, list] = {}
+    for (lid, _stop_index, _station_group), stop in grouped_ship_stops.items():
+        if not stop["industry_ids"]:
             stop_name = " ".join(str(stop.get("station_name") or stop.get("stop_name") or "").casefold().split())
-            ids.update(industry_names.get(stop_name, set()))
-        stops_by_passenger_line.setdefault(lid, []).append({
-            **stop, "industry_ids": ids,
-        })
+            stop["industry_ids"].update(industry_names.get(stop_name, set()))
+        stop["station_name"] = " / ".join(stop["dock_names"]) or stop.get("station_name")
+        stops_by_passenger_line.setdefault(lid, []).append(stop)
+    for route_stops in stops_by_passenger_line.values():
+        route_stops.sort(key=lambda x: int(x["stop_index"]))
 
     ship_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
                               FROM vehicle_model WHERE game_id=? AND carrier='WATER'""", (gid,))
