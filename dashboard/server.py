@@ -2698,7 +2698,7 @@ def api_supply_chain(q: dict) -> dict:
                                      s.station_group, s.name station_name, s.town_id,
                                      s.x, s.y, s.catch, s.is_cargo
                               FROM line_stop ls JOIN station s ON s.game_id=ls.game_id
-                                AND (s.station_group=ls.station_group OR s.station_id=ls.station)
+                                AND (s.station_id=ls.station OR (ls.station IS NULL AND s.station_group=ls.station_group))
                               WHERE ls.game_id=? AND ls.gone IS NULL
                               ORDER BY ls.line_id, ls.stop_index""", (gid,))
     stops_by_passenger_line: dict[int, list] = {}
@@ -2726,6 +2726,8 @@ def api_supply_chain(q: dict) -> dict:
 
     ship_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
                               FROM vehicle_model WHERE game_id=? AND carrier='WATER'""", (gid,))
+    passenger_route_names = {int(x["line_id"]): x.get("name") for x in rows(
+        "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
     ship_model_by_key = {str(m.get("key") or ""): m for m in ship_model_rows}
     ship_recommendations = []
     for line_id, route_stops in stops_by_passenger_line.items():
@@ -2818,8 +2820,7 @@ def api_supply_chain(q: dict) -> dict:
                             if best is None or score < best[0]:
                                 best = (score, model, capacity, speed, count, candidate_cycle)
                         ship_recommendations.append({
-                            "line_id": line_id, "line_name": next((x.get("name") for x in rows(
-                                "SELECT line_id, name FROM line WHERE game_id=? AND line_id=?", (gid, line_id))), f"#{line_id}"),
+                            "line_id": line_id, "line_name": passenger_route_names.get(line_id) or f"#{line_id}",
                             "source_id": producer_id, "source_name": output.get("name"),
                             "cargo_id": cargo_id, "cargo_name": cargo_names.get(cargo_id, str(cargo_id)),
                             "target_name": " + ".join(dict.fromkeys(str(x[0]) for x in receivers if x[0])),
@@ -2827,8 +2828,7 @@ def api_supply_chain(q: dict) -> dict:
                             "demand_year": round(demand, 2),
                             "source_dock": source_stop.get("station_name") or source_stop.get("stop_name"),
                             "target_dock": target_stop.get("station_name") or target_stop.get("stop_name"),
-                            "route_line_id": line_id, "route_line_name": next((x.get("name") for x in rows(
-                                "SELECT line_id, name FROM line WHERE game_id=? AND line_id=?", (gid, line_id))), f"#{line_id}"),
+                            "route_line_id": line_id, "route_line_name": passenger_route_names.get(line_id) or f"#{line_id}",
                             "estimated_cycle_s": round(best[5], 1) if best else None,
                             "suggested_vehicle": best[1].get("name") if best else None,
                             "suggested_vehicle_count": best[4] if best else None,
