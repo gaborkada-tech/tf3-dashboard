@@ -2627,12 +2627,218 @@ def api_supply_chain(q: dict) -> dict:
             if (int(chain["source_id"]), int(chain["cargo_id"])) not in port_mapped_producer_cargos
         ]
 
+    # Cargo docks are physical transfer points even before a cargo ship line exists.
+    # A passenger ship route is used only as a proven water connection between docks;
+    # its passenger capacity/load is never mixed into cargo throughput.
+    cargo_type_keys = {int(r["cargo_id"]): str(r.get("key") or "").casefold()
+                       for r in rows("SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
+    ship_cargo_ids = {cid for cid, key in cargo_type_keys.items()
+                      if key in {"fish", "crude_oil", "crudeoil", "oil"}
+                      or "fish" in key or ("oil" in key and "fuel" not in key)}
+    dock_rows = rows("""SELECT station_id, station_group, name, town_id, x, y, catch
+                        FROM station WHERE game_id=? AND gone IS NULL AND is_cargo=1
+                          AND station_group IS NOT NULL""", (gid,))
+    industry_by_stock: dict[int, set[int]] = {}
+    industry_names: dict[str, set[int]] = {}
+    for meta in rows("""SELECT industry_id, name, stock_list FROM industry
+                        WHERE game_id=? AND gone IS NULL""", (gid,)):
+        if meta.get("stock_list") is not None:
+            industry_by_stock.setdefault(int(meta["stock_list"]), set()).add(int(meta["industry_id"]))
+        name_key = " ".join(str(meta.get("name") or "").casefold().split())
+        if name_key:
+            industry_names.setdefault(name_key, set()).add(int(meta["industry_id"]))
+
+    # First suppress a direct rail source as soon as an output industry is inside
+    # a cargo-capable dock's catchment. Rail may start later from a port warehouse.
+    port_attached_producer_cargos: set[tuple[int, int]] = set()
+    dock_groups: dict[int, dict] = {}
+    for dock in dock_rows:
+        try:
+            catch = json.loads(dock.get("catch") or "[]")
+        except (TypeError, ValueError):
+            catch = []
+        ids = set()
+        for entry in catch if isinstance(catch, list) else []:
+            if not isinstance(entry, dict) or entry.get("stock_list") is None:
+                continue
+            try:
+                ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
+            except (TypeError, ValueError):
+                continue
+        dock_groups.setdefault(int(dock["station_group"]), {
+            "name": dock.get("name"), "town_id": dock.get("town_id"),
+            "x": dock.get("x"), "y": dock.get("y"), "industry_ids": set(),
+        })["industry_ids"].update(ids)
+    for group in dock_groups.values():
+        for iid in group["industry_ids"]:
+            for output in by_industry.get(iid, []):
+                if output.get("direction") == "out" and float(output.get("max_prod_year") or 0) > 0:
+                    port_attached_producer_cargos.add((int(iid), int(output["cargo_id"])))
+
+    # Passenger ship lines prove a water connection between their cargo-capable
+    # stops. They are not cargo lines: only their ordered stop sequence, headway
+    # and route speed are reused to estimate a future cargo service.
+    latest_line_state = rows("""SELECT ls.line_id, ls.max_frequency, ls.pax_total, ls.persons_on_line
+                                FROM line_state ls JOIN snapshot sx USING(snapshot_id)
+                                WHERE sx.game_id=? AND ls.snapshot_id=(
+                                  SELECT MAX(x.snapshot_id) FROM line_state x
+                                  JOIN snapshot sy USING(snapshot_id)
+                                  WHERE sy.game_id=sx.game_id AND x.line_id=ls.line_id)""", (gid,))
+    pax_line_ids = {int(x["line_id"]) for x in latest_line_state
+                    if int(x.get("pax_total") or 0) > 0 or int(x.get("persons_on_line") or 0) > 0}
+    ship_vehicles_by_line: dict[int, list] = {}
+    for v in active_vehicles:
+        if v.get("line_id") is None:
+            continue
+        if str(v.get("carrier") or "").upper() in ("WATER", "SHIP") or str(v.get("icon_type") or "").casefold() == "ship":
+            ship_vehicles_by_line.setdefault(int(v["line_id"]), []).append(v)
+    pax_line_ids &= set(ship_vehicles_by_line)
+    pax_line_state = {int(x["line_id"]): x for x in latest_line_state if int(x["line_id"]) in pax_line_ids}
+    ship_line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name stop_name,
+                                     s.station_group, s.name station_name, s.town_id,
+                                     s.x, s.y, s.catch, s.is_cargo
+                              FROM line_stop ls JOIN station s ON s.game_id=ls.game_id
+                                AND (s.station_group=ls.station_group OR s.station_id=ls.station)
+                              WHERE ls.game_id=? AND ls.gone IS NULL
+                              ORDER BY ls.line_id, ls.stop_index""", (gid,))
+    stops_by_passenger_line: dict[int, list] = {}
+    for stop in ship_line_stops:
+        lid = int(stop["line_id"])
+        if lid not in pax_line_ids or not stop.get("is_cargo"):
+            continue
+        try:
+            catch = json.loads(stop.get("catch") or "[]")
+        except (TypeError, ValueError):
+            catch = []
+        ids = set()
+        for entry in catch if isinstance(catch, list) else []:
+            if isinstance(entry, dict) and entry.get("stock_list") is not None:
+                try:
+                    ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
+                except (TypeError, ValueError):
+                    pass
+        if not ids:
+            stop_name = " ".join(str(stop.get("station_name") or stop.get("stop_name") or "").casefold().split())
+            ids.update(industry_names.get(stop_name, set()))
+        stops_by_passenger_line.setdefault(lid, []).append({
+            **stop, "industry_ids": ids,
+        })
+
+    ship_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
+                              FROM vehicle_model WHERE game_id=? AND carrier='WATER'""", (gid,))
+    ship_model_by_key = {str(m.get("key") or ""): m for m in ship_model_rows}
+    ship_recommendations = []
+    for line_id, route_stops in stops_by_passenger_line.items():
+        if len(route_stops) < 2:
+            continue
+        line_state = pax_line_state.get(line_id) or {}
+        headway = float(line_state.get("max_frequency") or 0)
+        pax_ships = ship_vehicles_by_line.get(line_id, [])
+        cycle_s = headway * len(pax_ships) if headway > 0 and pax_ships else 0.0
+        speeds = [float(ship_model_by_key.get(str(v.get("model_key") or ""), {}).get("top_speed") or 0)
+                  for v in pax_ships]
+        current_speed = sum(x for x in speeds if x > 0) / len([x for x in speeds if x > 0]) if any(x > 0 for x in speeds) else 0.0
+        for source_stop in route_stops:
+            for producer_id in source_stop["industry_ids"]:
+                for output in by_industry.get(producer_id, []):
+                    cargo_id = int(output["cargo_id"])
+                    if cargo_id not in ship_cargo_ids or output.get("direction") != "out":
+                        continue
+                    production = float(output.get("produced_year") or 0) or float(output.get("max_prod_year") or 0)
+                    if production <= 0:
+                        continue
+                    for target_stop in route_stops:
+                        if int(target_stop["stop_index"]) == int(source_stop["stop_index"]):
+                            continue
+                        receivers = []
+                        for target_id in target_stop["industry_ids"]:
+                            if target_id == producer_id:
+                                continue
+                            target = next((x for x in by_industry.get(target_id, [])
+                                           if int(x["cargo_id"]) == cargo_id and x.get("direction") == "in"), None)
+                            if target:
+                                need = max(0.0, float(target.get("max_cons_year") or 0)
+                                           - float(target.get("delivered_year") or 0))
+                                if need > 0:
+                                    receivers.append((target.get("name"), need))
+                        town_id = target_stop.get("town_id")
+                        if town_id is not None:
+                            town_matches = [x for x in town_receivers.get(cargo_id, [])
+                                            if int(x.get("target_id") or 0) == int(town_id)]
+                            receivers.extend((x.get("target_name"), float(x.get("target_demand") or 0))
+                                             for x in town_matches if float(x.get("target_demand") or 0) > 0)
+                        demand = sum(x[1] for x in receivers)
+                        flow = min(production, demand) if demand > 0 else 0
+                        if flow <= 0:
+                            continue
+                        # Do not duplicate an already configured cargo ship route between
+                        # the same dock groups. Passenger lines remain separate services.
+                        already_served = False
+                        for cargo_line_id, vehicles in ship_vehicles_by_line.items():
+                            if cargo_line_id == line_id or not vehicles:
+                                continue
+                            cargo_stops = {int(x.get("station_group") or -1) for x in rows(
+                                """SELECT station_group FROM line_stop WHERE game_id=? AND line_id=?
+                                   AND gone IS NULL""", (gid, cargo_line_id))}
+                            if int(source_stop.get("station_group") or -1) in cargo_stops and int(target_stop.get("station_group") or -1) in cargo_stops:
+                                already_served = True
+                                break
+                        if already_served:
+                            continue
+                        best = None
+                        for model in ship_model_rows:
+                            if game_year is not None:
+                                if model.get("year_from") is not None and int(model["year_from"]) > int(game_year):
+                                    continue
+                                if model.get("year_to") is not None and int(model["year_to"]) < int(game_year):
+                                    continue
+                            try:
+                                caps = json.loads(model.get("capacities") or "{}")
+                            except (TypeError, ValueError):
+                                caps = {}
+                            capacity = float(caps.get(str(cargo_id)) or 0) if isinstance(caps, dict) else 0
+                            speed = float(model.get("top_speed") or 0)
+                            if capacity <= 0 or speed <= 0 or cycle_s <= 0:
+                                continue
+                            candidate_cycle = cycle_s * (current_speed / speed) if current_speed > 0 else cycle_s
+                            per_ship = capacity * (GAME_YEAR_MS / 1000.0) / candidate_cycle if candidate_cycle > 0 else 0
+                            if per_ship <= 0:
+                                continue
+                            count = max(1, int(math.ceil(flow / per_ship)))
+                            score = (count, count * per_ship - flow, -speed, -capacity)
+                            if best is None or score < best[0]:
+                                best = (score, model, capacity, speed, count, candidate_cycle)
+                        ship_recommendations.append({
+                            "line_id": line_id, "line_name": next((x.get("name") for x in rows(
+                                "SELECT line_id, name FROM line WHERE game_id=? AND line_id=?", (gid, line_id))), f"#{line_id}"),
+                            "source_id": producer_id, "source_name": output.get("name"),
+                            "cargo_id": cargo_id, "cargo_name": cargo_names.get(cargo_id, str(cargo_id)),
+                            "target_name": " + ".join(dict.fromkeys(str(x[0]) for x in receivers if x[0])),
+                            "flow_year": round(flow, 2), "production_year": round(production, 2),
+                            "demand_year": round(demand, 2),
+                            "source_dock": source_stop.get("station_name") or source_stop.get("stop_name"),
+                            "target_dock": target_stop.get("station_name") or target_stop.get("stop_name"),
+                            "route_line_id": line_id, "route_line_name": next((x.get("name") for x in rows(
+                                "SELECT line_id, name FROM line WHERE game_id=? AND line_id=?", (gid, line_id))), f"#{line_id}"),
+                            "estimated_cycle_s": round(best[5], 1) if best else None,
+                            "suggested_vehicle": best[1].get("name") if best else None,
+                            "suggested_vehicle_count": best[4] if best else None,
+                            "suggested_vehicle_capacity": best[2] if best else None,
+                            "status": "ready" if best else "route_found_model_or_cycle_missing",
+                        })
+
+    # Port-attached producers are not direct rail sources. Their onward rail source
+    # will be a port warehouse once a cargo service actually feeds one.
+    if port_attached_producer_cargos:
+        chains = [chain for chain in chains
+                  if (int(chain["source_id"]), int(chain["cargo_id"])) not in port_attached_producer_cargos]
+
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
     # Only unassigned routes remain in the potential-route list.
-    return {"chains": chains, "active_routes": active_routes, "summary": {
+    return {"chains": chains, "active_routes": active_routes, "ship_recommendations": ship_recommendations, "summary": {
         "producers": len({c["source_id"] for c in chains}),
         "outputs": output_count, "destinations": destination_count,
-        "active_routes": len(active_routes),
+        "active_routes": len(active_routes), "ship_recommendations": len(ship_recommendations),
     }, "diagnostics": supply_chain_diagnostics}
 
 
