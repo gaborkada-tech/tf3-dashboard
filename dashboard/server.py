@@ -2658,7 +2658,7 @@ def api_supply_chain(q: dict) -> dict:
         except (TypeError, ValueError):
             catch = []
         ids = set()
-        for entry in catch if isinstance(catch, list) else []:
+        for entry in (catch if isinstance(catch, list) else []):
             if not isinstance(entry, dict) or entry.get("stock_list") is None:
                 continue
             try:
@@ -2711,7 +2711,7 @@ def api_supply_chain(q: dict) -> dict:
         except (TypeError, ValueError):
             catch = []
         ids = set()
-        for entry in catch if isinstance(catch, list) else []:
+        for entry in (catch if isinstance(catch, list) else []):
             if isinstance(entry, dict) and entry.get("stock_list") is not None:
                 try:
                     ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
@@ -2776,6 +2776,15 @@ def api_supply_chain(q: dict) -> dict:
                         already_served = False
                         for cargo_line_id, vehicles in ship_vehicles_by_line.items():
                             if cargo_line_id == line_id or not vehicles:
+                                continue
+                            carries_cargo = rows("""SELECT 1 FROM line_capacity lc
+                                                    JOIN snapshot sx USING(snapshot_id)
+                                                    WHERE sx.game_id=? AND lc.line_id=? AND lc.cargo_id=?
+                                                      AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                                        JOIN snapshot sy USING(snapshot_id)
+                                                        WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)
+                                                    LIMIT 1""", (gid, cargo_line_id, cargo_id))
+                            if not carries_cargo:
                                 continue
                             cargo_stops = {int(x.get("station_group") or -1) for x in rows(
                                 """SELECT station_group FROM line_stop WHERE game_id=? AND line_id=?
