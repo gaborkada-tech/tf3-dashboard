@@ -1222,6 +1222,12 @@ def api_vehicle_needs(q: dict) -> dict:
                 preferred_model = recommended_model.get("name") or preferred_model
                 suggested_vehicle = f"{preferred_model} × {required_count}"
                 buy_count = max(0, required_count - len(ships))
+                # Fleet sizing is available before the first unload, but selling is
+                # deliberately gated until this particular line has proven delivery.
+                delivery_confirmed = any(
+                    int(route.get("line_id") or 0) == int(line_id) and bool(route.get("delivery_observed"))
+                    for route in port_rail_routes
+                )
                 sell_candidates = rows("""SELECT v.vehicle_id, v.name
                                           FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                                           WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id=?
@@ -1229,14 +1235,15 @@ def api_vehicle_needs(q: dict) -> dict:
                                             AND vs.state='EN_ROUTE' AND COALESCE(vs.speed_ms,0)>0
                                             AND COALESCE(vs.load,0)=0
                                           ORDER BY COALESCE(vs.maintenance,1) DESC, v.name, v.vehicle_id""",
-                                       (gid, vsid, line_id))
+                                       (gid, vsid, line_id)) if delivery_confirmed else []
                 sell_vehicles, sell_ids = [], []
                 for candidate in sell_candidates:
                     if len(ships) - len(sell_vehicles) <= required_count:
                         break
                     sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
                     sell_ids.append(int(candidate["vehicle_id"]))
-                recommendation = "sell" if sell_vehicles else "buy" if buy_count else "ok"
+                recommendation = ("sell" if sell_vehicles else "buy" if buy_count else
+                                  "review" if required_count < len(ships) and not delivery_confirmed else "ok")
             else:
                 required_count = len(ships)
                 buy_count = 0
@@ -1289,6 +1296,7 @@ def api_vehicle_needs(q: dict) -> dict:
                 "suggested_vehicle_speed": recommended_speed,
                 "estimated_cycle_s": estimated_cycle_s,
                 "line_headway_s": headway_s,
+                "delivery_confirmed": bool(best_ship and delivery_confirmed) if best_ship else False,
                 "unproven_empty_ships": sum(1 for x in ships if x.get("state") != "IN_DEPOT"
                                              and (x.get("load") or 0) == 0),
                 "recommendation": recommendation,
