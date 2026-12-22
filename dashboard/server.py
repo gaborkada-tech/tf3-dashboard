@@ -2628,13 +2628,16 @@ def api_supply_chain(q: dict) -> dict:
         ]
 
     # Cargo docks are physical transfer points even before a cargo ship line exists.
-    # A passenger ship route is used only as a proven water connection between docks;
-    # its passenger capacity/load is never mixed into cargo throughput.
+    # Passenger ship routes prove which cargo-capable stops are real ports and which
+    # non-cargo stops are connected producers/receivers. Passenger capacity/load is
+    # never mixed into cargo throughput.
     cargo_type_keys = {int(r["cargo_id"]): str(r.get("key") or "").casefold()
                        for r in rows("SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
     ship_cargo_ids = {cid for cid, key in cargo_type_keys.items()
                       if key in {"fish", "crude_oil", "crudeoil", "oil"}
                       or "fish" in key or ("oil" in key and "fuel" not in key)}
+    # Keep every cargo-capable station record for catchment resolution, but count
+    # logical ports only when their station_group occurs on a recognized ship route.
     dock_rows = rows("""SELECT station_id, station_group, name, town_id, x, y, catch
                         FROM station WHERE game_id=? AND gone IS NULL AND is_cargo=1
                           AND station_group IS NOT NULL""", (gid,))
@@ -2642,9 +2645,8 @@ def api_supply_chain(q: dict) -> dict:
     industry_names: dict[str, set[int]] = {}
     for meta in rows("""SELECT industry_id, name, stock_list FROM industry
                         WHERE game_id=? AND gone IS NULL""", (gid,)):
-        # station.catch stores stockList when available, but the exporter deliberately
-        # falls back to the industry entity id when stockList is nil (common for fish farms).
-        # Index both values so a dock catchment still resolves to its producer.
+        # The exporter falls back to industry_id when stock_list is nil (common for
+        # fish farms), so index both identifiers.
         industry_by_stock.setdefault(int(meta["industry_id"]), set()).add(int(meta["industry_id"]))
         if meta.get("stock_list") is not None:
             industry_by_stock.setdefault(int(meta["stock_list"]), set()).add(int(meta["industry_id"]))
@@ -2652,36 +2654,8 @@ def api_supply_chain(q: dict) -> dict:
         if name_key:
             industry_names.setdefault(name_key, set()).add(int(meta["industry_id"]))
 
-    # First suppress a direct rail source as soon as an output industry is inside
-    # a cargo-capable dock's catchment. Rail may start later from a port warehouse.
-    port_attached_producer_cargos: set[tuple[int, int]] = set()
-    dock_groups: dict[int, dict] = {}
-    for dock in dock_rows:
-        try:
-            catch = json.loads(dock.get("catch") or "[]")
-        except (TypeError, ValueError):
-            catch = []
-        ids = set()
-        for entry in (catch if isinstance(catch, list) else []):
-            if not isinstance(entry, dict) or entry.get("stock_list") is None:
-                continue
-            try:
-                ids.update(industry_by_stock.get(int(entry["stock_list"]), set()))
-            except (TypeError, ValueError):
-                continue
-        dock_groups.setdefault(int(dock["station_group"]), {
-            "name": dock.get("name"), "town_id": dock.get("town_id"),
-            "x": dock.get("x"), "y": dock.get("y"), "industry_ids": set(),
-        })["industry_ids"].update(ids)
-    for group in dock_groups.values():
-        for iid in group["industry_ids"]:
-            for output in by_industry.get(iid, []):
-                if output.get("direction") == "out" and float(output.get("max_prod_year") or 0) > 0:
-                    port_attached_producer_cargos.add((int(iid), int(output["cargo_id"])))
-
-    # Passenger ship lines prove a water connection between their cargo-capable
-    # stops. They are not cargo lines: only their ordered stop sequence, headway
-    # and route speed are reused to estimate a future cargo service.
+    # Passenger ship lines prove a water connection. Their ordered stops, headway
+    # and route speed can be reused; their passenger capacity/load cannot.
     latest_line_state = rows("""SELECT ls.line_id, ls.max_frequency, ls.pax_total, ls.persons_on_line
                                 FROM line_state ls JOIN snapshot sx USING(snapshot_id)
                                 WHERE sx.game_id=? AND ls.snapshot_id=(
@@ -2696,14 +2670,10 @@ def api_supply_chain(q: dict) -> dict:
                                      SELECT MAX(x.snapshot_id) FROM line_capacity x
                                      JOIN snapshot sy USING(snapshot_id)
                                      WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)""", (gid,))
-    # Identify passenger lines from their passenger cargo capacity, not from observed
-    # passenger counts (a newly created route can be empty) and not by treating every
-    # line_capacity row as freight (passengers have a capacity row too).
     pax_line_ids = {int(x["line_id"]) for x in latest_capacity_rows
                     if int(x["cargo_id"]) in passenger_cargo_ids}
     cargo_configured_ship_lines = {int(x["line_id"]) for x in latest_capacity_rows
                                    if int(x["cargo_id"]) not in passenger_cargo_ids}
-    # A mixed passenger/cargo line is not used as a proxy for a separate passenger route.
     pax_line_ids -= cargo_configured_ship_lines
     ship_vehicles_by_line: dict[int, list] = {}
     for v in active_vehicles:
@@ -2713,14 +2683,15 @@ def api_supply_chain(q: dict) -> dict:
             ship_vehicles_by_line.setdefault(int(v["line_id"]), []).append(v)
     pax_line_ids &= set(ship_vehicles_by_line)
     pax_line_state = {int(x["line_id"]): x for x in latest_line_state if int(x["line_id"]) in pax_line_ids}
-    # line_stop.station is a zero-based station index inside station_group, NOT a
-    # station_id. Resolve cargo docks by the shared station_group and merge all cargo
-    # terminals in that group into one logical route stop.
+
+    # IMPORTANT: include ALL station rows at each line stop, not only is_cargo=1.
+    # Fish-farm endpoints are commonly non-cargo stations and their catch can be
+    # empty; exact station/industry name matching is the fallback in that case.
     ship_line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name stop_name,
                                      ls.station_group, s.station_id, s.name station_name,
                                      s.town_id, s.x, s.y, s.catch, s.is_cargo
                               FROM line_stop ls JOIN station s ON s.game_id=ls.game_id
-                                AND s.station_group=ls.station_group AND s.is_cargo=1
+                                AND s.station_group=ls.station_group
                               WHERE ls.game_id=? AND ls.gone IS NULL
                               ORDER BY ls.line_id, ls.stop_index, s.station_id""", (gid,))
     grouped_ship_stops: dict[tuple[int, int, int], dict] = {}
@@ -2730,11 +2701,16 @@ def api_supply_chain(q: dict) -> dict:
             continue
         key = (lid, int(stop["stop_index"]), int(stop["station_group"]))
         merged = grouped_ship_stops.setdefault(key, {
-            **stop, "industry_ids": set(), "dock_names": [],
+            **stop, "industry_ids": set(), "station_names": [], "dock_names": [],
+            "has_cargo_dock": False,
         })
-        dock_name = str(stop.get("station_name") or "")
-        if dock_name and dock_name not in merged["dock_names"]:
-            merged["dock_names"].append(dock_name)
+        station_name = str(stop.get("station_name") or "")
+        if station_name and station_name not in merged["station_names"]:
+            merged["station_names"].append(station_name)
+        if int(stop.get("is_cargo") or 0):
+            merged["has_cargo_dock"] = True
+            if station_name and station_name not in merged["dock_names"]:
+                merged["dock_names"].append(station_name)
         try:
             catch = json.loads(stop.get("catch") or "[]")
         except (TypeError, ValueError):
@@ -2745,15 +2721,34 @@ def api_supply_chain(q: dict) -> dict:
                     merged["industry_ids"].update(industry_by_stock.get(int(entry["stock_list"]), set()))
                 except (TypeError, ValueError):
                     pass
+
     stops_by_passenger_line: dict[int, list] = {}
     for (lid, _stop_index, _station_group), stop in grouped_ship_stops.items():
-        if not stop["industry_ids"]:
-            stop_name = " ".join(str(stop.get("station_name") or stop.get("stop_name") or "").casefold().split())
-            stop["industry_ids"].update(industry_names.get(stop_name, set()))
-        stop["station_name"] = " / ".join(stop["dock_names"]) or stop.get("station_name")
+        # Resolve by exact normalized station name first, then line-stop name. This
+        # covers endpoints whose station.catch is empty (e.g. fish farms).
+        for candidate_name in [*stop["station_names"], stop.get("stop_name")]:
+            name_key = " ".join(str(candidate_name or "").casefold().split())
+            if name_key:
+                stop["industry_ids"].update(industry_names.get(name_key, set()))
+        stop["station_name"] = " / ".join(stop["dock_names"]) or (
+            " / ".join(stop["station_names"]) or stop.get("stop_name"))
         stops_by_passenger_line.setdefault(lid, []).append(stop)
     for route_stops in stops_by_passenger_line.values():
         route_stops.sort(key=lambda x: int(x["stop_index"]))
+
+    # A producer connected by a passenger ship route to a cargo-capable port is
+    # already water-connected. Do not recommend a direct rail source for it; rail
+    # can later start from the port warehouse. Only route stops, not every cargo
+    # station in the save, qualify as ports for this association.
+    port_attached_producer_cargos: set[tuple[int, int]] = set()
+    for route_stops in stops_by_passenger_line.values():
+        if not any(stop["has_cargo_dock"] for stop in route_stops):
+            continue
+        for stop in route_stops:
+            for iid in stop["industry_ids"]:
+                for output in by_industry.get(iid, []):
+                    if output.get("direction") == "out" and float(output.get("max_prod_year") or 0) > 0:
+                        port_attached_producer_cargos.add((int(iid), int(output["cargo_id"])))
 
     ship_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
                               FROM vehicle_model WHERE game_id=? AND carrier='WATER'""", (gid,))
@@ -2876,22 +2871,54 @@ def api_supply_chain(q: dict) -> dict:
     chains.sort(key=lambda c: (c["source_name"] or "", c["cargo_name"] or ""))
     # Compact diagnostics make a missing route explainable without requiring a
     # database dump: distinguish dock/catch detection from passenger-line detection.
+    route_dock_groups = {
+        int(stop["station_group"])
+        for route_stops in stops_by_passenger_line.values()
+        for stop in route_stops if stop["has_cargo_dock"]
+    }
+    route_docks_by_group: dict[int, dict] = {}
+    for dock in dock_rows:
+        group_id = int(dock["station_group"])
+        if group_id not in route_dock_groups:
+            continue
+        item = route_docks_by_group.setdefault(group_id, {
+            "station_group": group_id, "names": [], "station_ids": [], "catch_stock_lists": set(),
+        })
+        item["station_ids"].append(int(dock["station_id"]))
+        if dock.get("name") and dock["name"] not in item["names"]:
+            item["names"].append(dock["name"])
+        try:
+            catch = json.loads(dock.get("catch") or "[]")
+        except (TypeError, ValueError):
+            catch = []
+        for entry in (catch if isinstance(catch, list) else []):
+            if isinstance(entry, dict) and entry.get("stock_list") is not None:
+                try:
+                    item["catch_stock_lists"].add(int(entry["stock_list"]))
+                except (TypeError, ValueError):
+                    pass
     ship_diagnostics = {
-        "cargo_dock_count": len(dock_rows),
+        "cargo_dock_count": len(route_dock_groups),
         "cargo_docks": [{
-            "station_id": int(d["station_id"]), "station_group": int(d["station_group"]),
-            "name": d.get("name"),
-            "catch_stock_lists": sorted(int(x["stock_list"]) for x in
-                (json.loads(d.get("catch") or "[]") if isinstance(d.get("catch"), str) else (d.get("catch") or []))
-                if isinstance(x, dict) and x.get("stock_list") is not None),
-        } for d in dock_rows],
+            "station_group": group_id, "station_ids": sorted(item["station_ids"]),
+            "names": item["names"],
+            "catch_stock_lists": sorted(item["catch_stock_lists"]),
+        } for group_id, item in sorted(route_docks_by_group.items())],
         "port_attached_producer_cargos": [
             {"industry_id": iid, "cargo_id": cid} for iid, cid in sorted(port_attached_producer_cargos)
         ],
         "passenger_ship_lines": [{
             "line_id": lid, "name": passenger_route_names.get(lid),
             "ship_count": len(ship_vehicles_by_line.get(lid, [])),
-            "cargo_dock_stops": len(stops_by_passenger_line.get(lid, [])),
+            "stop_count": len(stops_by_passenger_line.get(lid, [])),
+            "cargo_dock_stops": sum(1 for stop in stops_by_passenger_line.get(lid, []) if stop["has_cargo_dock"]),
+            "stops": [{
+                "stop_index": int(stop["stop_index"]),
+                "station_group": int(stop["station_group"]),
+                "name": stop.get("station_name"),
+                "has_cargo_dock": bool(stop["has_cargo_dock"]),
+                "industry_ids": sorted(int(iid) for iid in stop["industry_ids"]),
+            } for stop in stops_by_passenger_line.get(lid, [])],
         } for lid in sorted(pax_line_ids)],
     }
     # Only unassigned routes remain in the potential-route list.
