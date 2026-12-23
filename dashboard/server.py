@@ -2817,6 +2817,21 @@ def api_supply_chain(q: dict) -> dict:
     passenger_route_names = {int(x["line_id"]): x.get("name") for x in rows(
         "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
     ship_model_by_key = {str(m.get("key") or ""): m for m in ship_model_rows}
+    # Annual cargo demand already committed to rail from a port warehouse.
+    # This lets the upstream ship leg follow the real downstream demand instead
+    # of always assuming the port must forward the producer's full max output.
+    port_warehouse_rail_flow: dict[tuple[int, int], float] = {}
+    for route in active_routes:
+        if str(route.get("transport_type") or "").upper() == "SHIP":
+            continue
+        try:
+            key = (int(route["source_id"]), int(route["cargo_id"]))
+            annual_flow = max(0.0, float(route.get("annual_flow") or 0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if annual_flow > 0:
+            port_warehouse_rail_flow[key] = port_warehouse_rail_flow.get(key, 0.0) + annual_flow
+
     ship_recommendations = []
     for line_id, route_stops in stops_by_passenger_line.items():
         if len(route_stops) < 2:
@@ -2856,8 +2871,15 @@ def api_supply_chain(q: dict) -> dict:
                         if port_warehouses:
                             receivers = [(wh.get("name"), max_production)
                                          for wh in port_warehouses if max_production > 0]
-                            demand = sum(x[1] for x in receivers)
-                            flow = max_production
+                            # If a port warehouse already feeds one or more active
+                            # rail routes, size the ship leg for their combined
+                            # annual throughput, capped by the upstream producer.
+                            downstream_flow = sum(
+                                port_warehouse_rail_flow.get((int(wh["industry_id"]), cargo_id), 0.0)
+                                for wh in port_warehouses
+                            )
+                            demand = downstream_flow if downstream_flow > 0 else max_production
+                            flow = min(max_production, downstream_flow) if downstream_flow > 0 else max_production
                             target_kind = "port_warehouse"
                         else:
                             receivers = []
