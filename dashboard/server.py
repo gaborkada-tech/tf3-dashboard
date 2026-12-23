@@ -2557,9 +2557,33 @@ def api_supply_chain(q: dict) -> dict:
                                     "actual_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
                                     "delivery_observed": ship_line_delivery_observed(
                                         line_id, cargo_id, int(target_stop.get("stop_index") or 0)),
-                                    "adjustment": {"status": "ok"} if ship_line_delivery_observed(
-                                        line_id, cargo_id, int(target_stop.get("stop_index") or 0))
-                                        else {"status": "waiting_for_first_delivery"},
+                                    # For producer-to-port ship legs, compare the whole
+                                    # assigned fleet capacity with the required cargo
+                                    # per line round trip. A completed delivery alone
+                                    # does not prove that the fleet can carry max output.
+                                    "adjustment": (
+                                        {"status": (
+                                            "increase" if ship_vehicle_capacity.get(line_id, 0.0)
+                                            < (
+                                                float(producer.get("max_prod_year") or 0)
+                                                * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
+                                                / (GAME_YEAR_MS / 1000.0)
+                                            ) * 0.90 else
+                                            "decrease" if ship_vehicle_capacity.get(line_id, 0.0)
+                                            > (
+                                                float(producer.get("max_prod_year") or 0)
+                                                * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
+                                                / (GAME_YEAR_MS / 1000.0)
+                                            ) * 1.50 else "ok"
+                                        )}
+                                        if target.get("is_warehouse")
+                                        and float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0) > 0
+                                        else (
+                                            {"status": "ok"} if ship_line_delivery_observed(
+                                                line_id, cargo_id, int(target_stop.get("stop_index") or 0))
+                                            else {"status": "waiting_for_first_delivery"}
+                                        )
+                                    ),
                                     "transport_type": "SHIP",
                                 })
 
