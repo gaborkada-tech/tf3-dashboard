@@ -2530,13 +2530,30 @@ def api_supply_chain(q: dict) -> dict:
                                     "target_id": target_id,
                                     "target_name": target.get("name"),
                                     "max_frequency_s": ship_line_meta.get(line_id, {}).get("max_frequency"),
-                                    "annual_flow": min(float(producer.get("produced_year") or 0)
-                                                       or float(producer.get("max_prod_year") or 0),
-                                                       float(target.get("max_cons_year") or 0)
-                                                       - float(target.get("delivered_year") or 0))
-                                                   if not target.get("is_warehouse") and not target.get("_town")
-                                                   else float(producer.get("produced_year") or 0)
-                                                        or float(producer.get("max_prod_year") or 0),
+                                    # A port warehouse is a buffer: size the upstream
+                                    # ship leg from the producer's full maximum output,
+                                    # not its current production or downstream demand.
+                                    "annual_flow": (
+                                        float(producer.get("max_prod_year") or 0)
+                                        if target.get("is_warehouse")
+                                        else (
+                                            min(float(producer.get("produced_year") or 0)
+                                                or float(producer.get("max_prod_year") or 0),
+                                                float(target.get("max_cons_year") or 0)
+                                                - float(target.get("delivered_year") or 0))
+                                            if not target.get("_town")
+                                            else float(producer.get("produced_year") or 0)
+                                                 or float(producer.get("max_prod_year") or 0)
+                                        )
+                                    ),
+                                    "required_per_turn": (
+                                        float(producer.get("max_prod_year") or 0)
+                                        * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
+                                        / (GAME_YEAR_MS / 1000.0)
+                                        if target.get("is_warehouse")
+                                        and float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0) > 0
+                                        else None
+                                    ),
                                     "actual_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
                                     "delivery_observed": ship_line_delivery_observed(
                                         line_id, cargo_id, int(target_stop.get("stop_index") or 0)),
