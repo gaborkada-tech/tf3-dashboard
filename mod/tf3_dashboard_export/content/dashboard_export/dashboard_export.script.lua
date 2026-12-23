@@ -687,68 +687,24 @@ local function catalogueItem(id, resName)
 	end
 	local mt = md.maintenance
 	if mt then it.lifespan = num(mt.lifespan) end  -- game days
-	-- Temporary diagnostics for the two ships whose in-game cargo capacities disagree with the catalogue.
-	-- Export only plain Lua values: cargo sets may be engine-backed userdata and cannot be serialised directly.
-	if it.key == "ship/dunara_castle" or it.key == "ship/wilhelm_v02" then
-		local function plainValues(value)
-			local out = {}
-			for _, v in ipairs(arr(value)) do
-				local n = num(v)
-				out[#out + 1] = n ~= nil and n or tostring(v)
-			end
-			return out
-		end
-		local function cargoSetDebug(set)
-			local d = { value_type = type(set), value = tostring(set) }
-			if set == nil then return d end
-			pcall(function() d.cargo_types_included = plainValues(set.cargoTypesIncluded) end)
-			pcall(function() d.cargo_classes_included = plainValues(set.cargoClassesIncluded) end)
-			pcall(function() d.cargo_classes_excluded = plainValues(set.cargoClassesExcluded) end)
-			local okCargo, values = pcall(api.engine.util.getAllCargoForCargoTypeSet, set)
-			d.engine_call_ok = okCargo
-			if okCargo then d.engine_cargo_ids = plainValues(values) else d.engine_error = tostring(values) end
-			return d
-		end
-		it.capacity_debug = { compartments = {}, cargo_type_catalogue = {} }
-		pcall(function()
-			for cargoId, resourceName in pairs(api.res.cargoTypeRep.getAll()) do
-				local cargoClasses = {}
-				pcall(function()
-					for _, className in ipairs(arr(api.res.cargoTypeRep.get(cargoId).cargoClasses)) do
-						cargoClasses[#cargoClasses + 1] = tostring(className)
-					end
-				end)
-				it.capacity_debug.cargo_type_catalogue[#it.capacity_debug.cargo_type_catalogue + 1] = {
-					id = num(cargoId), resource = tostring(resourceName), classes = cargoClasses
-				}
-			end
-		end)
-		for ci, compartment in ipairs(arr(tv.compartments or {})) do
-			local cd = { index = ci, load_configs = {} }
-			for li, lc in ipairs(arr(compartment.loadConfigs or {})) do
-				local ce = lc.cargoEntry
-				cd.load_configs[#cd.load_configs + 1] = {
-					index = li,
-					capacity = num(ce and ce.capacity),
-					cargo_type_set = cargoSetDebug(ce and ce.cargoTypeSet)
-				}
-			end
-			it.capacity_debug.compartments[#it.capacity_debug.compartments + 1] = cd
-		end
-	end
-	-- capacity per cargo (the biggest of the load configurations of each compartment: what the vehicle can carry)
+	-- Load configurations are alternatives within a compartment. For each cargo type,
+	-- take the largest matching configuration in that compartment, then sum across compartments.
 	local caps, total = {}, 0
 	for _, comp in ipairs(arr(tv.compartments or {})) do
-		local best, bestCargo = 0, nil
+		local compartmentCaps, compartmentMax = {}, 0
 		for _, lc in ipairs(arr(comp.loadConfigs or {})) do
 			local ce = lc.cargoEntry
 			local c = ce and num(ce.capacity) or 0
-			if c > best then best = c; bestCargo = ce.cargoTypeSet end
+			if c > compartmentMax then compartmentMax = c end
+			if c > 0 and ce and ce.cargoTypeSet then
+				for _, cid in ipairs(CATALOGUE.cargoOfSet(ce.cargoTypeSet)) do
+					local k = tostring(cid)
+					compartmentCaps[k] = math.max(compartmentCaps[k] or 0, c)
+				end
+			end
 		end
-		if best > 0 and bestCargo then
-			total = total + best
-			for _, cid in ipairs(CATALOGUE.cargoOfSet(bestCargo)) do local k = tostring(cid); caps[k] = math.max(caps[k] or 0, best) end
-		end
+		total = total + compartmentMax
+		for k, c in pairs(compartmentCaps) do caps[k] = (caps[k] or 0) + c end
 	end
 	if total > 0 then it.capacity = total; it.capacities = caps end
 	it.load_speed = num(tv.loadSpeed)
