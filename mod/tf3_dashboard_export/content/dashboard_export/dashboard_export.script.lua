@@ -687,6 +687,42 @@ local function catalogueItem(id, resName)
 	end
 	local mt = md.maintenance
 	if mt then it.lifespan = num(mt.lifespan) end  -- game days
+	-- Temporary diagnostics for the two ships whose in-game cargo capacities disagree with the catalogue.
+	-- Export only plain Lua values: cargo sets may be engine-backed userdata and cannot be serialised directly.
+	if it.key == "ship/dunara_castle" or it.key == "ship/wilhelm_v02" then
+		local function plainValues(value)
+			local out = {}
+			for _, v in ipairs(arr(value)) do
+				local n = num(v)
+				out[#out + 1] = n ~= nil and n or tostring(v)
+			end
+			return out
+		end
+		local function cargoSetDebug(set)
+			local d = { value_type = type(set), value = tostring(set) }
+			if set == nil then return d end
+			pcall(function() d.cargo_types_included = plainValues(set.cargoTypesIncluded) end)
+			pcall(function() d.cargo_classes_included = plainValues(set.cargoClassesIncluded) end)
+			pcall(function() d.cargo_classes_excluded = plainValues(set.cargoClassesExcluded) end)
+			local okCargo, values = pcall(api.engine.util.getAllCargoForCargoTypeSet, set)
+			d.engine_call_ok = okCargo
+			if okCargo then d.engine_cargo_ids = plainValues(values) else d.engine_error = tostring(values) end
+			return d
+		end
+		it.capacity_debug = { compartments = {} }
+		for ci, compartment in ipairs(arr(tv.compartments or {})) do
+			local cd = { index = ci, load_configs = {} }
+			for li, lc in ipairs(arr(compartment.loadConfigs or {})) do
+				local ce = lc.cargoEntry
+				cd.load_configs[#cd.load_configs + 1] = {
+					index = li,
+					capacity = num(ce and ce.capacity),
+					cargo_type_set = cargoSetDebug(ce and ce.cargoTypeSet)
+				}
+			end
+			it.capacity_debug.compartments[#it.capacity_debug.compartments + 1] = cd
+		end
+	end
 	-- capacity per cargo (the biggest of the load configurations of each compartment: what the vehicle can carry)
 	local caps, total = {}, 0
 	for _, comp in ipairs(arr(tv.compartments or {})) do
