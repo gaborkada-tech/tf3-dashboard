@@ -2817,21 +2817,6 @@ def api_supply_chain(q: dict) -> dict:
     passenger_route_names = {int(x["line_id"]): x.get("name") for x in rows(
         "SELECT line_id, name FROM line WHERE game_id=? AND gone IS NULL", (gid,))}
     ship_model_by_key = {str(m.get("key") or ""): m for m in ship_model_rows}
-    # Annual cargo demand already committed to rail from a port warehouse.
-    # This lets the upstream ship leg follow the real downstream demand instead
-    # of always assuming the port must forward the producer's full max output.
-    port_warehouse_rail_flow: dict[tuple[int, int], float] = {}
-    for route in active_routes:
-        if str(route.get("transport_type") or "").upper() == "SHIP":
-            continue
-        try:
-            key = (int(route["source_id"]), int(route["cargo_id"]))
-            annual_flow = max(0.0, float(route.get("annual_flow") or 0))
-        except (KeyError, TypeError, ValueError):
-            continue
-        if annual_flow > 0:
-            port_warehouse_rail_flow[key] = port_warehouse_rail_flow.get(key, 0.0) + annual_flow
-
     ship_recommendations = []
     for line_id, route_stops in stops_by_passenger_line.items():
         if len(route_stops) < 2:
@@ -2871,15 +2856,11 @@ def api_supply_chain(q: dict) -> dict:
                         if port_warehouses:
                             receivers = [(wh.get("name"), max_production)
                                          for wh in port_warehouses if max_production > 0]
-                            # If a port warehouse already feeds one or more active
-                            # rail routes, size the ship leg for their combined
-                            # annual throughput, capped by the upstream producer.
-                            downstream_flow = sum(
-                                port_warehouse_rail_flow.get((int(wh["industry_id"]), cargo_id), 0.0)
-                                for wh in port_warehouses
-                            )
-                            demand = downstream_flow if downstream_flow > 0 else max_production
-                            flow = min(max_production, downstream_flow) if downstream_flow > 0 else max_production
+                            # The port is a buffer: the upstream ship leg must
+                            # transport the producer's full maximum annual output.
+                            # Downstream rail demand must not throttle this leg.
+                            demand = max_production
+                            flow = max_production
                             target_kind = "port_warehouse"
                         else:
                             receivers = []
@@ -2962,6 +2943,9 @@ def api_supply_chain(q: dict) -> dict:
                             "target_dock": target_stop.get("station_name") or target_stop.get("stop_name"),
                             "route_line_id": line_id, "route_line_name": passenger_route_names.get(line_id) or f"#{line_id}",
                             "estimated_cycle_s": round(best[5], 1) if best else None,
+                            "required_per_round_trip": round(
+                                flow * best[5] / (GAME_YEAR_MS / 1000.0), 2
+                            ) if best and best[5] > 0 else None,
                             "suggested_vehicle": best[1].get("name") if best else None,
                             "suggested_vehicle_count": best[4] if best else None,
                             "suggested_vehicle_capacity": best[2] if best else None,
