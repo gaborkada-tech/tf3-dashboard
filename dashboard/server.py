@@ -2576,9 +2576,17 @@ def api_supply_chain(q: dict) -> dict:
                     float(candidate["target_y"]) - float(source["y"]))
                 try:
                     source_stock = max(0.0, float(source.get("stock") or 0))
+                    # A port warehouse is a buffer between the upstream producer and
+                    # the rail leg. Its current stock may be zero simply because the
+                    # cargo ship has not unloaded yet; use the linked annual production
+                    # as an available-supply estimate instead of suppressing the train.
+                    source_flow = max(0.0, float(source.get("max_prod_year") or 0))
+                    source_available = max(source_stock, source_flow)
                     target_stock = max(0.0, float(candidate.get("target_stock") or 0))
                     target_capacity = max(0.0, float(candidate.get("target_capacity") or 0))
-                    initial_load = min(source_stock, max(0.0, target_capacity - target_stock))
+                    target_free = max(0.0, target_capacity - target_stock)
+                    target_demand = max(0.0, float(candidate.get("target_demand") or 0))
+                    initial_load = min(source_available, target_free, target_demand) if target_demand > 0 else min(source_available, target_free)
                 except (TypeError, ValueError):
                     initial_load = None
                 candidate["initial_load"] = round(initial_load, 2) if initial_load is not None else None
