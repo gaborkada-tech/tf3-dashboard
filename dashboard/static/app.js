@@ -3839,24 +3839,6 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     const d = await api("/api/supply_chain");
     const chains = d.chains || [], sum = d.summary || {};
     const shipRecommendations = d.ship_recommendations || [];
-    const shipTable = $("#supply-chain-ship-recommendations");
-    if (shipTable) {
-      renderTable(shipTable, [
-        { key: "route_line_name", label: t("supply_chain_line"), icon: "line" },
-        { key: "source_name", label: t("supply_chain_source"), icon: "industry" },
-        { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
-        { key: "source_dock", label: "Loading dock" },
-        { key: "target_dock", label: "Unloading dock" },
-        { key: "target_name", label: t("supply_chain_target"), icon: "industry" },
-        { key: "flow_year", label: t("supply_chain_production"), num: true, render: x => int(x.flow_year) },
-        { key: "suggested_vehicle", label: "Recommended cargo ship", render: x => x.suggested_vehicle
-          ? `<b>${esc(x.suggested_vehicle)}</b> × ${int(x.suggested_vehicle_count)}<br><small class="muted">${int(x.suggested_vehicle_capacity)} ${esc(x.cargo_name)} / ship · ${x.estimated_cycle_s == null ? "cycle n/a" : num(x.estimated_cycle_s, 1) + " s cycle"}</small>`
-          : `<span class="muted">Route found; cycle or compatible model unavailable</span>` }
-      ], shipRecommendations, { defaultSort: "flow_year", defaultAsc: false, empty: {
-        icon: "ship", text: "No cargo ship routes can be recommended yet",
-        hint: "Build cargo-capable docks and establish passenger ship routes between them."
-      }});
-    }
     $("#supply-chain-summary").innerHTML = [
       ["buy", t("supply_chain_producers", { n: sum.producers || 0 })],
       ["buy", t("supply_chain_outputs", { n: sum.outputs || 0 })],
@@ -3896,35 +3878,47 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     chains.forEach(c => {
       if (!c.candidates.length) {
         if (active.some(x => x.source_id === c.source_id && Number(x.cargo_id) === Number(c.cargo_id))) return;
-        flat.push({ ...c, target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
+        flat.push({ ...c, recommendation_mode: "Train", target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
         return;
       }
-      c.candidates.forEach(x => flat.push({ ...c, ...x }));
+      c.candidates.forEach(x => flat.push({ ...c, ...x, recommendation_mode: "Train" }));
     });
+    // Merge ship suggestions into the same recommendation list as rail suggestions.
+    shipRecommendations.forEach(x => flat.push({
+      ...x, recommendation_mode: "Ship", target_kind: "port", priority: 1,
+      distance_m: null, produced_year: x.flow_year, max_prod_year: x.flow_year
+    }));
     supplyChainCols = [
+      { key: "recommendation_mode", label: "Transport", render: x => '<span class="chip">' + esc(x.recommendation_mode || "Train") + '</span>' },
       { key: "source_name", label: t("supply_chain_source"), icon: "industry", sticky: true,
-        render: x => `<span class="entbtns">${esc(x.source_name)} <small class="muted">#${x.source_id}</small><button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.source_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button></span>` },
+        render: x => '<span class="entbtns">' + esc(x.source_name || "–") + (x.source_id == null ? "" : ' <small class="muted">#' + x.source_id + '</small><button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + x.source_id + '" title="' + esc(t("act_focus")) + '" ' + (!cmd.enabled || cmd.accepted === 0 ? "disabled" : "") + '>' + ico("camera", "sm") + '</button>') + '</span>' },
       { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
       { key: "target_name", label: t("supply_chain_target"), icon: "industry",
-        render: x => x.target_kind === "none" ? `<span class="muted">${esc(x.target_name)}</span>` : `${esc(x.target_name)} <small class="muted">#${x.target_id}</small>` },
+        render: x => x.target_kind === "none" ? '<span class="muted">' + esc(x.target_name) + '</span>' : esc(x.target_name || "–") + (x.target_id == null ? "" : ' <small class="muted">#' + x.target_id + '</small>') },
+      { key: "route_details", label: "Route / docks", render: x => x.recommendation_mode === "Ship"
+        ? esc(x.source_dock || "–") + " → " + esc(x.target_dock || "–") + '<br><small class="muted">' + esc(x.route_line_name || "Passenger ship link") + '</small>'
+        : "–" },
       { key: "target_kind", label: t("supply_chain_target_type"),
-        render: x => x.target_kind === "town" ? t("tab_towns") : x.target_kind === "industry" ? t("tab_industries") : "–" },
+        render: x => x.target_kind === "town" ? t("tab_towns") : x.target_kind === "industry" ? t("tab_industries") : x.target_kind === "port" ? "Port" : "–" },
       { key: "priority", label: t("supply_chain_priority"), num: true,
-        render: x => x.priority == null ? "–" : x.priority === 1 ? `<span class="chip ok">${t("supply_chain_primary")}</span>` : `<span class="chip">${t("supply_chain_fallback_n", { n: x.priority })}</span>` },
+        render: x => x.priority == null || x.recommendation_mode === "Ship" ? "–" : x.priority === 1 ? '<span class="chip ok">' + t("supply_chain_primary") + '</span>' : '<span class="chip">' + t("supply_chain_fallback_n", { n: x.priority }) + '</span>' },
       { key: "distance_m", label: t("supply_chain_distance"), num: true,
-        render: x => x.distance_m == null ? "–" : `${num(x.distance_m / 1000, 2)} km` },
+        render: x => x.distance_m == null ? "–" : num(x.distance_m / 1000, 2) + " km" },
       { key: "produced_year", label: t("supply_chain_production"), num: true,
-        render: x => `${int(x.produced_year || 0)} / ${int(x.max_prod_year || 0)}` },
+        render: x => x.recommendation_mode === "Ship" ? int(x.flow_year || 0) : int(x.produced_year || 0) + " / " + int(x.max_prod_year || 0) },
       { key: "target_demand", label: t("supply_chain_demand"), num: true,
         render: x => x.target_demand == null ? "–" : int(x.target_demand) },
-      { key: "train_consist", label: t("supply_chain_train_consist"),
+      { key: "recommended_fleet", label: "Recommended fleet",
         render: x => {
+          if (x.recommendation_mode === "Ship") return x.suggested_vehicle
+            ? '<b>' + esc(x.suggested_vehicle) + '</b> × ' + int(x.suggested_vehicle_count) + '<br><small class="muted">' + int(x.suggested_vehicle_capacity) + ' ' + esc(x.cargo_name) + ' / ship · ' + (x.estimated_cycle_s == null ? "cycle n/a" : num(x.estimated_cycle_s, 1) + " s cycle") + '</small>'
+            : '<span class="muted">Route found; cycle or compatible model unavailable</span>';
           const c = x.train_consist;
-          if (!c || c.status !== "recommended") return `<span class="muted">${esc(t("supply_chain_no_consist"))}</span>`;
-          return `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${t("supply_chain_initial_load")}: ${int(x.initial_load)} / ${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m · ${int(c.consist_speed)} km/h</small>`;
+          if (!c || c.status !== "recommended") return '<span class="muted">' + esc(t("supply_chain_no_consist")) + '</span>';
+          return '<b>' + esc(c.locomotive.name || "–") + '</b> + ' + c.wagon_count + ' × ' + esc(c.wagon.name || "–") + '<br><small class="muted">' + t("supply_chain_initial_load") + ': ' + int(x.initial_load) + ' / ' + int(c.total_capacity) + ' ' + esc(x.cargo_name) + ' · ' + num(c.total_length, 1) + ' m · ' + int(c.consist_speed) + ' km/h</small>';
         } },
-      { key: "act", label: "", noicon: true, render: x => x.target_kind === "none" ? "" :
-        `<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="${x.target_id}" title="${esc(t("act_focus"))}" ${!cmd.enabled || cmd.accepted === 0 ? "disabled" : ""}>${ico("camera", "sm")}</button>` }
+      { key: "act", label: "", noicon: true, render: x => x.target_id == null ? "" :
+        '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + x.target_id + '" title="' + esc(t("act_focus")) + '" ' + (!cmd.enabled || cmd.accepted === 0 ? "disabled" : "") + '>' + ico("camera", "sm") + '</button>' }
     ];
     supplyChainRows = flat;
     renderSupplyChainCandidates();
