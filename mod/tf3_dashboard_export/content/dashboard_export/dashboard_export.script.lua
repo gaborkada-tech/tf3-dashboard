@@ -709,7 +709,20 @@ local function catalogueItem(id, resName)
 			if okCargo then d.engine_cargo_ids = plainValues(values) else d.engine_error = tostring(values) end
 			return d
 		end
-		it.capacity_debug = { compartments = {} }
+		it.capacity_debug = { compartments = {}, cargo_type_catalogue = {} }
+		pcall(function()
+			for cargoId, resourceName in pairs(api.res.cargoTypeRep.getAll()) do
+				local cargoClasses = {}
+				pcall(function()
+					for _, className in ipairs(arr(api.res.cargoTypeRep.get(cargoId).cargoClasses)) do
+						cargoClasses[#cargoClasses + 1] = tostring(className)
+					end
+				end)
+				it.capacity_debug.cargo_type_catalogue[#it.capacity_debug.cargo_type_catalogue + 1] = {
+					id = num(cargoId), resource = tostring(resourceName), classes = cargoClasses
+				}
+			end
+		end)
 		for ci, compartment in ipairs(arr(tv.compartments or {})) do
 			local cd = { index = ci, load_configs = {} }
 			for li, lc in ipairs(arr(compartment.loadConfigs or {})) do
