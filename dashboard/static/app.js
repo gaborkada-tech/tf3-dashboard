@@ -3861,7 +3861,10 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       { key: "adjustment", label: t("supply_chain_adjustment"),
         render: x => {
           const a = x.adjustment || {};
-          if (!x.delivery_observed) return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
+          // Port-bound ship legs have a production-based capacity assessment,
+          // which is meaningful even before the first delivery is observed.
+          if (!x.delivery_observed && !(x.transport_type === "SHIP" && x.required_per_turn != null))
+            return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
           if (a.status === "increase") return `<span class="chip warn">${esc(t("supply_chain_increase"))}</span>`;
           if (a.status === "decrease") return `<span class="chip warn">${esc(t("supply_chain_decrease"))}</span>`;
           if (a.status === "ok") return `<span class="chip ok">${esc(t("supply_chain_capacity_ok"))}</span>`;
