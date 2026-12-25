@@ -658,10 +658,10 @@ def api_vehicle_needs(q: dict) -> dict:
                                                   WHERE sx.game_id=s.game_id AND x.line_id=ls.line_id)""", (gid,))
     headway_by_line = {int(r["line_id"]): float(r["headway_seconds"])
                        for r in line_headways if r.get("headway_seconds") is not None and float(r["headway_seconds"]) > 0}
-    # The game's displayed vehicle age advances at 1 simulation second per calendar day:
-    # 12 months = 365 s, 6 months = 182.5 s. getMaxFrequency() uses the same scale.
-    train_year_seconds = 365
-    train_min_purchase_age_seconds = train_year_seconds / 2
+    # User-confirmed TF3 time scale: 1 year = 12 minutes = 720 seconds.
+    # Require at least 6 months (360 seconds) between successive train-pair purchases.
+    train_year_seconds = 720
+    train_min_purchase_age_seconds = 360
 
     # Use the purchase timestamp from the game's own vehicle age helper (oldest consist part).
     current_bus_rows = rows("""SELECT vs.vehicle_id, vs.line_id, v.purchase_time
