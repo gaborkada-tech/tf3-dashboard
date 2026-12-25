@@ -659,29 +659,16 @@ def api_vehicle_needs(q: dict) -> dict:
     headway_by_line = {int(r["line_id"]): float(r["headway_seconds"])
                        for r in line_headways if r.get("headway_seconds") is not None and float(r["headway_seconds"]) > 0}
 
-    # Track each currently assigned bus's continuous time on its current line.
-    # Detailed snapshots retain enough history to evaluate the six-minute threshold.
-    current_bus_rows = rows("""SELECT vs.vehicle_id, vs.line_id
+    # Use the purchase timestamp from the game's own vehicle age helper (oldest consist part).
+    current_bus_rows = rows("""SELECT vs.vehicle_id, vs.line_id, v.purchase_time
                                FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                                WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='ROAD'
                                  AND v.icon_type='Bus' AND vs.line_id IS NOT NULL""", (gid, vsid))
     current_bus_lines = {int(r["vehicle_id"]): int(r["line_id"]) for r in current_bus_rows}
-    bus_line_started_at = {}
-    if current_bus_lines:
-        bus_history = rows("""SELECT vs.vehicle_id, vs.line_id, s.game_time_ms
-                              FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
-                              WHERE s.game_id=? AND vs.vehicle_id IN (%s)
-                                AND s.game_time_ms IS NOT NULL
-                              ORDER BY vs.vehicle_id, s.game_time_ms, vs.snapshot_id""" %
-                            ",".join("?" for _ in current_bus_lines),
-                            (gid, *sorted(current_bus_lines)))
-        previous_line = {}
-        for history in bus_history:
-            vid = int(history["vehicle_id"])
-            historical_line = int(history["line_id"]) if history.get("line_id") is not None else None
-            if vid not in previous_line or previous_line[vid] != historical_line:
-                bus_line_started_at[vid] = int(history["game_time_ms"]) if historical_line is not None else None
-            previous_line[vid] = historical_line
+    bus_purchase_times = {
+        int(r["vehicle_id"]): int(r["purchase_time"])
+        for r in current_bus_rows if r.get("purchase_time") is not None
+    }
     current_game_time_row = one("SELECT game_time_ms FROM snapshot WHERE snapshot_id=?", (vsid,))
     current_game_time_ms = int(current_game_time_row["game_time_ms"]) if current_game_time_row and current_game_time_row.get("game_time_ms") is not None else None
 
@@ -801,9 +788,9 @@ def api_vehicle_needs(q: dict) -> dict:
             youngest_bus_age_seconds = None
             if current_game_time_ms is not None:
                 ages_ms = [
-                    current_game_time_ms - bus_line_started_at[vid]
+                    current_game_time_ms - bus_purchase_times[vid]
                     for vid, assigned_line in current_bus_lines.items()
-                    if assigned_line == int(line_id) and bus_line_started_at.get(vid) is not None
+                    if assigned_line == int(line_id) and vid in bus_purchase_times
                 ]
                 if ages_ms:
                     youngest_bus_age_seconds = max(0, min(ages_ms) / 1000.0)
