@@ -912,10 +912,17 @@ def api_vehicle_needs(q: dict) -> dict:
                       (gid, *sorted(passenger_ids)))
     } if passenger_ids else {}
     passenger_train_by_line: dict[int, list] = {}
+    # Count every assigned train on a passenger-capable line before deriving
+    # per-train capacity. Some exports have neither v.capacity nor v.capacities,
+    # while line_capacity still contains the authoritative line-wide total.
     passenger_train_count_by_line: dict[int, int] = {}
     for train in train_rows:
         if train["line_id"] in passenger_line_ids:
             passenger_train_count_by_line[train["line_id"]] = passenger_train_count_by_line.get(train["line_id"], 0) + 1
+
+    for train in train_rows:
+        if train["line_id"] not in passenger_line_ids:
+            continue
         try:
             caps = json.loads(train.get("capacities") or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -923,11 +930,16 @@ def api_vehicle_needs(q: dict) -> dict:
         if not isinstance(caps, dict):
             caps = {}
         passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
-        # Some exports omit the per-cargo map or have not yet recorded a passenger
-        # line_capacity sample. The passenger-capable stops above identify the line,
-        # so total vehicle capacity is a safe fallback for these passenger services.
-        if passenger_capacity <= 0 and train["line_id"] in passenger_line_ids:
+        # Some exports omit the per-cargo map and the vehicle's total capacity.
+        # In that case, distribute the authoritative line-wide passenger capacity
+        # evenly across all trains assigned to the passenger service.
+        if passenger_capacity <= 0:
             passenger_capacity = int(train.get("capacity") or 0)
+        if passenger_capacity <= 0:
+            line_capacity = line_passenger_capacity.get(int(train["line_id"]), 0)
+            train_count = passenger_train_count_by_line.get(train["line_id"], 0)
+            if line_capacity > 0 and train_count > 0:
+                passenger_capacity = line_capacity // train_count
         if passenger_capacity <= 0:
             continue
         train["passenger_capacity"] = passenger_capacity
