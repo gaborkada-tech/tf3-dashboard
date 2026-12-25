@@ -1066,9 +1066,10 @@ def api_vehicle_needs(q: dict) -> dict:
         if shrink_trains and len(shrink_trains) != int(train_line.get("vehicle_count") or 0):
             train_line["shrink_vehicles"] = []
             train_line["shrink_carriages"] = 0
-            train_line["recommendation"] = "ok"
+            train_line["recommendation"] = "buy" if int(train_line.get("buy_count") or 0) > 0 else "ok"
+            paired_note = "Carriage reduction is shown only when both trains in this passenger pair can remove carriages."
             train_line["recommendation_reason"] = (
-                "Carriage reduction is shown only when both trains in this passenger pair can remove carriages."
+                paired_note + (" " + train_line["recommendation_reason"] if train_line.get("buy_count") else "")
             )
 
     # Recalculate shrink counters after applying the paired-train rule.
