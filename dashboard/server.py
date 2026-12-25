@@ -642,7 +642,8 @@ def api_vehicle_needs(q: dict) -> dict:
                                           AND COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_moving,
                             SUM(CASE WHEN state='IN_DEPOT' THEN 1 ELSE 0 END) AS in_depot,
                             MAX(capacity) AS largest_capacity,
-                            SUM(COALESCE(capacity, line_largest_capacity, 0)) AS total_capacity
+                            SUM(COALESCE(capacity, line_largest_capacity, 0)) AS total_capacity,
+                            SUM(MAX(0, COALESCE(capacity, line_largest_capacity, 0) - COALESCE(load, 0))) AS total_free_capacity
                      FROM fleet_caps
                      GROUP BY line_id, vehicle_type""", (gid, vsid))
     # A save may use ships only; do not return early just because there are no bus/tram rows.
@@ -704,6 +705,11 @@ def api_vehicle_needs(q: dict) -> dict:
         demand_stop = (line_stops[0] if line_stops else {}) if vehicle_type == "BUS" else max(
             line_stops, key=lambda x: x["waiting_pax"], default={})
         waiting = int(demand_stop.get("waiting_pax") or 0)
+        # Tram purchase decisions use all passengers waiting across this line's stops,
+        # not only the busiest stop. Compare that demand with the fleet's remaining
+        # (capacity minus current load) capacity across every assigned tram.
+        line_waiting = sum(int(x.get("waiting_pax") or 0) for x in line_stops)
+        free_capacity = float(v.get("total_free_capacity") or 0)
         largest_capacity = v.get("largest_capacity")
         vehicle_count = int(v.get("vehicle_count") or 0)
         empty_count = int(v.get("empty_count") or 0)
@@ -728,7 +734,7 @@ def api_vehicle_needs(q: dict) -> dict:
             sell_vehicle_ids = [int(x["vehicle_id"]) for x in sell_candidates]
             if sell_vehicles:
                 recommendation = "sell"
-            elif largest_capacity is not None and waiting > largest_capacity and empty_count == 0:
+            elif line_waiting > free_capacity:
                 recommendation = "buy"
                 buy_count = 1
             else:
@@ -801,6 +807,8 @@ def api_vehicle_needs(q: dict) -> dict:
             "tram_count": vehicle_count, "empty_moving": empty_moving,
             "in_depot": in_depot, "sell_vehicles": sell_vehicles, "sell_vehicle_ids": sell_vehicle_ids, "buy_count": buy_count,
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
+            "line_waiting": line_waiting if vehicle_type == "TRAM" else waiting,
+            "free_capacity": free_capacity if vehicle_type == "TRAM" else None,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
         })
     passenger_line_ids: set[int] = set()
