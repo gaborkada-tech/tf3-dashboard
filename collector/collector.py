@@ -241,6 +241,7 @@ class Store:
         ("game", "label", "TEXT"),           # "<first town> · <year first seen>", to tell saves apart in the UI
         ("game", "last_game_day", "INTEGER"),  # year*10000+month*100+day of the last snapshot (kept for the UI)
         ("vehicle", "top_speed", "INTEGER"),   # km/h, the slowest part of the consist (model metadata)
+        ("vehicle", "purchase_time", "INTEGER"),  # game_time_ms when the oldest vehicle part was purchased
         ("industry_cargo", "stock", "INTEGER"),    # the pile now
         ("industry_cargo", "capacity", "INTEGER"),
         ("game", "reloads", "TEXT"),         # JSON [{at, from_day, to_day, game_time_ms, deleted}]: each reload of an older save
@@ -766,17 +767,18 @@ class Store:
             vid = v["id"]
             caps = v.get("capacities")
             self.con.execute(
-                """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed, purchase_time)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(game_id, vehicle_id) DO UPDATE SET name=COALESCE(excluded.name, vehicle.name),
                    carrier=COALESCE(excluded.carrier, vehicle.carrier), capacity=COALESCE(excluded.capacity, vehicle.capacity),
                    last_seen=excluded.last_seen,
                    icon_type=COALESCE(excluded.icon_type, vehicle.icon_type), model=COALESCE(excluded.model, vehicle.model),
                    model_key=COALESCE(excluded.model_key, vehicle.model_key), parts=COALESCE(excluded.parts, vehicle.parts),
-                   capacities=COALESCE(excluded.capacities, vehicle.capacities), top_speed=COALESCE(excluded.top_speed, vehicle.top_speed)""",
+                   capacities=COALESCE(excluded.capacities, vehicle.capacities), top_speed=COALESCE(excluded.top_speed, vehicle.top_speed),
+                   purchase_time=COALESCE(excluded.purchase_time, vehicle.purchase_time)""",
                 (gid, vid, v.get("name"), clean_enum(v.get("carrier")), v.get("capacity"), now,
                  clean_enum(v.get("icon_type")), v.get("model"), v.get("model_key"), v.get("parts"),
-                 json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None, v.get("top_speed")),
+                 json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None, v.get("top_speed"), v.get("purchase_time")),
             )
             x, y, _z = xyz(v.get("pos"))
             cargo = v.get("cargo")
