@@ -658,9 +658,9 @@ def api_vehicle_needs(q: dict) -> dict:
                                                   WHERE sx.game_id=s.game_id AND x.line_id=ls.line_id)""", (gid,))
     headway_by_line = {int(r["line_id"]): float(r["headway_seconds"])
                        for r in line_headways if r.get("headway_seconds") is not None and float(r["headway_seconds"]) > 0}
-    # TF3's financial year is 365 days × 4 seconds of simulation (see JOURNAL_YEAR_MS
-    # in the export mod). getMaxFrequency() is expressed in simulation seconds.
-    train_year_seconds = 365 * 4
+    # The game's displayed vehicle age advances at 1 simulation second per calendar day:
+    # 12 months = 365 s, 6 months = 182.5 s. getMaxFrequency() uses the same scale.
+    train_year_seconds = 365
     train_min_purchase_age_seconds = train_year_seconds / 2
 
     # Use the purchase timestamp from the game's own vehicle age helper (oldest consist part).
@@ -881,6 +881,13 @@ def api_vehicle_needs(q: dict) -> dict:
                                   JOIN snapshot sx USING(snapshot_id)
                                   WHERE sx.game_id=s.game_id AND x.line_id=lc.line_id)""" %
             ",".join("?" for _ in passenger_ids), (gid, *sorted(passenger_ids)))}
+        # A passenger line may have no line_capacity row until its first passenger
+        # delivery. Detect it from its assigned stops' passenger-capable terminals too.
+        passenger_line_ids.update(int(x["line_id"]) for x in rows("""SELECT DISTINCT ls.line_id
+            FROM line_stop ls
+            JOIN station st ON st.game_id=ls.game_id AND st.station_group=ls.station_group
+            WHERE ls.game_id=? AND ls.gone IS NULL AND st.gone IS NULL
+              AND COALESCE(st.is_pax, CASE WHEN st.is_cargo=1 THEN 0 ELSE 1 END)=1""", (gid,)))
 
     # Passenger trains are expanded by adding one carriage to each full train.
     # Waiting passengers are intentionally ignored; only the train's own load factor matters.
@@ -916,8 +923,9 @@ def api_vehicle_needs(q: dict) -> dict:
         if not isinstance(caps, dict):
             caps = {}
         passenger_capacity = sum(int(caps.get(str(cid), 0) or 0) for cid in passenger_ids)
-        # Some exports omit the per-cargo map. Use total vehicle capacity only
-        # when the latest line-capacity snapshot identifies this as a passenger line.
+        # Some exports omit the per-cargo map or have not yet recorded a passenger
+        # line_capacity sample. The passenger-capable stops above identify the line,
+        # so total vehicle capacity is a safe fallback for these passenger services.
         if passenger_capacity <= 0 and train["line_id"] in passenger_line_ids:
             passenger_capacity = int(train.get("capacity") or 0)
         if passenger_capacity <= 0:
