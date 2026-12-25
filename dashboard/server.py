@@ -732,11 +732,15 @@ def api_vehicle_needs(q: dict) -> dict:
             sell_candidates = candidates[reserve_empty:] if len(candidates) > reserve_empty else []
             sell_vehicles = [x.get("name") or f"#{x['vehicle_id']}" for x in sell_candidates]
             sell_vehicle_ids = [int(x["vehicle_id"]) for x in sell_candidates]
-            if sell_vehicles:
-                recommendation = "sell"
-            elif line_waiting > free_capacity:
+            if line_waiting > free_capacity:
+                # A line-wide capacity deficit takes precedence over any surplus-vehicle
+                # candidate derived from the busiest stop alone.
+                sell_vehicles = []
+                sell_vehicle_ids = []
                 recommendation = "buy"
                 buy_count = 1
+            elif sell_vehicles:
+                recommendation = "sell"
             else:
                 recommendation = "ok"
         else:
