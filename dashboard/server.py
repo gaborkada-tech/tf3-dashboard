@@ -809,6 +809,7 @@ def api_vehicle_needs(q: dict) -> dict:
                     youngest_bus_age_seconds = max(0, min(ages_ms) / 1000.0)
             frequency_buy = (
                 headway_seconds is not None
+                and headway_seconds >= 360
                 and vehicle_count > 0
                 and headway_seconds * vehicle_count / (vehicle_count + 1) < 360
                 and youngest_bus_age_seconds is not None
