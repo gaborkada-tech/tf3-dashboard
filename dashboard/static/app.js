@@ -1098,7 +1098,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       const parts = [];
       if (l.recommendation === "expand" && l.expand_vehicles?.length) parts.push(t("tram_expand"));
       else if (l.recommendation === "shrink" && l.shrink_carriages > 0) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
-      else if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
+      if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
       if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
       else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
@@ -1106,11 +1106,13 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
       const actionNames = l.vehicle_type === "TRAIN"
-        ? (l.expand_vehicles?.length ? l.expand_vehicles.join(", ")
-          : l.shrink_vehicles?.length ? l.shrink_vehicles.map(v =>
+        ? [
+            ...(l.expand_vehicles?.length ? [l.expand_vehicles.join(", ")] : []),
+            ...(l.shrink_vehicles?.length ? l.shrink_vehicles.map(v =>
               `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${v.vehicle_id}" title="${esc("Remove " + v.remove + " carriages from " + v.name)}">${ico("select", "sm")}<span>${esc(v.name)}: −${int(v.remove)} kocsi</span></button>`
-            ).join(" ")
-          : "–")
+            ) : []),
+            ...(l.buy_count > 0 ? [`${esc(l.suggested_vehicle || "Új vonatpár")} ×${int(l.buy_count)}`] : [])
+          ].join(" ") || "–"
         : (l.sell_vehicle_ids?.length
           ? l.sell_vehicle_ids.map((id, i) => {
               const name = l.sell_vehicles?.[i] || ("#" + id);
