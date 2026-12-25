@@ -1124,8 +1124,10 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
         : l.vehicle_type === "TRAIN"
           ? `${int(l.load)} / ${int(l.capacity)} (${Math.round((l.load_ratio || 0) * 100)} %)`
-          : int(l.waiting);
-      const stockTitle = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+          : int(l.vehicle_type === "TRAM" ? (l.line_waiting ?? l.waiting) : l.waiting);
+      const stockTitle = l.vehicle_type === "TRAM"
+        ? `Total waiting on line; free tram capacity: ${int(l.free_capacity || 0)}`
+        : l.vehicle_type === "SHIP" && l.stock_capacity > 0
         ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
         : "";
       const manageLine = `<button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${l.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button>`;
