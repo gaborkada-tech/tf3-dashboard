@@ -626,8 +626,15 @@ def api_vehicle_needs(q: dict) -> dict:
     fleet = rows("""WITH fleet_rows AS (
                          SELECT vs.line_id,
                                 CASE WHEN v.icon_type='Bus' THEN 'BUS' ELSE 'TRAM' END AS vehicle_type,
-                                v.capacity, vs.load, vs.state, vs.speed_ms
+                                COALESCE(NULLIF(v.capacity, 0), NULLIF(vm.capacity, 0), 0) AS capacity,
+                                vs.load, vs.state, vs.speed_ms
                          FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                         LEFT JOIN (
+                             SELECT game_id, key, MAX(capacity) AS capacity
+                             FROM vehicle_model
+                             WHERE capacity IS NOT NULL AND capacity > 0
+                             GROUP BY game_id, key
+                         ) vm ON vm.game_id=v.game_id AND vm.key=v.model_key
                          WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
                            AND (v.carrier='TRAM' OR (v.carrier='ROAD' AND v.icon_type='Bus'))
                      ),
