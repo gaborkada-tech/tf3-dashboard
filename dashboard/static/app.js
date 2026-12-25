@@ -1096,8 +1096,8 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     table.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${lines.map(l => {
       const rec = l.recommendation;
       const parts = [];
-      if (l.recommendation === "expand" && l.expand_vehicles?.length) parts.push(t("tram_expand"));
-      else if (l.recommendation === "shrink" && l.shrink_carriages > 0) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
+      if (l.expand_vehicles?.length) parts.push(t("tram_expand"));
+      if (l.shrink_carriages > 0 && l.shrink_vehicles?.length) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
       if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
       if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
       if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
