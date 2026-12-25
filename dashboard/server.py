@@ -658,6 +658,10 @@ def api_vehicle_needs(q: dict) -> dict:
                                                   WHERE sx.game_id=s.game_id AND x.line_id=ls.line_id)""", (gid,))
     headway_by_line = {int(r["line_id"]): float(r["headway_seconds"])
                        for r in line_headways if r.get("headway_seconds") is not None and float(r["headway_seconds"]) > 0}
+    # TF3's financial year is 365 days × 4 seconds of simulation (see JOURNAL_YEAR_MS
+    # in the export mod). getMaxFrequency() is expressed in simulation seconds.
+    train_year_seconds = 365 * 4
+    train_min_purchase_age_seconds = train_year_seconds / 2
 
     # Use the purchase timestamp from the game's own vehicle age helper (oldest consist part).
     current_bus_rows = rows("""SELECT vs.vehicle_id, vs.line_id, v.purchase_time
@@ -880,7 +884,7 @@ def api_vehicle_needs(q: dict) -> dict:
 
     # Passenger trains are expanded by adding one carriage to each full train.
     # Waiting passengers are intentionally ignored; only the train's own load factor matters.
-    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity, v.parts,
+    train_rows = rows("""SELECT vs.line_id, v.vehicle_id, v.name, v.model, v.capacity, v.parts, v.purchase_time,
                                 v.capacities, vs.load, vs.state, vs.speed_ms
                          FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                          WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
@@ -992,30 +996,66 @@ def api_vehicle_needs(q: dict) -> dict:
                     })
                     shrink_carriages += removable
         trains_capacity = sum(int(t.get("passenger_capacity") or 0) for t in trains)
-        recommendation = "expand" if full_trains else "shrink" if shrink_trains else "ok"
+        headway_seconds = headway_by_line.get(int(line_id))
+        youngest_train_age_seconds = None
+        if current_game_time_ms is not None:
+            train_ages_ms = [
+                current_game_time_ms - int(t["purchase_time"])
+                for t in trains if t.get("purchase_time") is not None
+            ]
+            if train_ages_ms:
+                youngest_train_age_seconds = max(0, min(train_ages_ms) / 1000.0)
+
+        # Passenger services run as paired trains (one in each direction). Add one
+        # complete pair when the line's headway exceeds a financial year, but do not
+        # offer another pair until the youngest assigned train is at least six months old.
+        buy_count = 2 if (
+            len(trains) >= 2
+            and headway_seconds is not None
+            and headway_seconds > train_year_seconds
+            and youngest_train_age_seconds is not None
+            and youngest_train_age_seconds >= train_min_purchase_age_seconds
+        ) else 0
+        recommendation = "buy" if buy_count else "expand" if full_trains else "shrink" if shrink_trains else "ok"
+        summary["buy"] = summary.get("buy", 0) + int(buy_count > 0)
+        summary["buy_vehicles"] = summary.get("buy_vehicles", 0) + buy_count
         summary["expand"] = summary.get("expand", 0) + int(bool(full_trains))
         summary["expand_vehicles"] = summary.get("expand_vehicles", 0) + len(full_trains)
         summary["shrink"] = summary.get("shrink", 0) + int(bool(shrink_trains))
         summary["shrink_carriages"] = summary.get("shrink_carriages", 0) + shrink_carriages
-        summary["ok"] += int(not full_trains and not shrink_trains)
+        summary["ok"] += int(not buy_count and not full_trains and not shrink_trains)
+        reasons = []
+        if buy_count:
+            reasons.append(
+                f"Add one passenger train pair: line headway {headway_seconds:.0f}s exceeds "
+                f"12 months ({train_year_seconds}s); youngest train age is "
+                f"{youngest_train_age_seconds:.0f}s (minimum 6 months: {train_min_purchase_age_seconds:.0f}s)."
+            )
+        if full_trains:
+            reasons.append("Add one carriage to each full train: " + ", ".join(full_trains))
+        if shrink_trains:
+            reasons.append(
+                f"Remove {shrink_carriages} carriages in total; retain capacity above the current passenger load. "
+                + ", ".join(f'{x["name"]}: remove {x["remove"]}' for x in shrink_trains)
+            )
+        if not reasons:
+            reasons.append(
+                "Carriage reduction is checked only when every train is moving and carrying passengers."
+                if not all_trains_loaded_and_moving else
+                "No passenger train on this line is at 100% occupancy or has at least two removable spare carriages."
+            )
         result.append({
             "line_id": line_id, "line_name": names.get(line_id) or f"#{line_id}",
             "town_name": None, "vehicle_type": "TRAIN", "vehicle_count": len(trains),
             "tram_count": len(trains), "empty_moving": 0, "in_depot": 0,
             "sell_vehicles": [], "expand_vehicles": full_trains, "shrink_vehicles": shrink_trains,
-            "shrink_carriages": shrink_carriages, "buy_count": 0,
+            "shrink_carriages": shrink_carriages, "buy_count": buy_count,
             "stop_name": None, "waiting": 0, "capacity": peak_capacity or None,
             "load": peak_load, "load_ratio": peak_ratio, "line_capacity": line_capacity, "train_capacity": trains_capacity,
+            "headway_seconds": headway_seconds, "youngest_train_age_seconds": youngest_train_age_seconds,
             "suggested_vehicle": next((x.get("model") for x in trains if x.get("model")), None),
-            "recommendation": recommendation, "recommendation_reason":
-                ("Add one carriage to each full train: " + ", ".join(full_trains))
-                if full_trains else
-                (f"Remove {shrink_carriages} carriages in total; retain capacity above the current passenger load. "
-                 + ", ".join(f'{x["name"]}: remove {x["remove"]}' for x in shrink_trains))
-                if shrink_trains else
-                ("Carriage reduction is checked only when every train is moving and carrying passengers."
-                 if not all_trains_loaded_and_moving else
-                 "No passenger train on this line is at 100% occupancy or has at least two removable spare carriages."),
+            "suggested_vehicle_count": buy_count,
+            "recommendation": recommendation, "recommendation_reason": " ".join(reasons),
         })
 
 
