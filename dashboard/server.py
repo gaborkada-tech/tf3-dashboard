@@ -672,7 +672,7 @@ def api_vehicle_needs(q: dict) -> dict:
                               FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
                               WHERE s.game_id=? AND vs.vehicle_id IN (%s)
                                 AND s.game_time_ms IS NOT NULL
-                              ORDER BY vs.vehicle_id, s.game_time_ms""" %
+                              ORDER BY vs.vehicle_id, s.game_time_ms, vs.snapshot_id""" %
                             ",".join("?" for _ in current_bus_lines),
                             (gid, *sorted(current_bus_lines)))
         previous_line = {}
