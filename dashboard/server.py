@@ -649,6 +649,42 @@ def api_vehicle_needs(q: dict) -> dict:
     # A save may use ships only; do not return early just because there are no bus/tram rows.
     fleet_by_line = {(r["line_id"], r["vehicle_type"]): r for r in fleet}
 
+    # The collector stores line frequency as seconds between departures.
+    line_headways = rows("""SELECT ls.line_id, ls.max_frequency AS headway_seconds
+                            FROM line_state ls JOIN snapshot s USING(snapshot_id)
+                            WHERE s.game_id=?
+                              AND ls.snapshot_id=(SELECT MAX(x.snapshot_id)
+                                                  FROM line_state x JOIN snapshot sx USING(snapshot_id)
+                                                  WHERE sx.game_id=s.game_id AND x.line_id=ls.line_id)""", (gid,))
+    headway_by_line = {int(r["line_id"]): float(r["headway_seconds"])
+                       for r in line_headways if r.get("headway_seconds") is not None and float(r["headway_seconds"]) > 0}
+
+    # Track each currently assigned bus's continuous time on its current line.
+    # Detailed snapshots retain enough history to evaluate the six-minute threshold.
+    current_bus_rows = rows("""SELECT vs.vehicle_id, vs.line_id
+                               FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                               WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='ROAD'
+                                 AND v.icon_type='Bus' AND vs.line_id IS NOT NULL""", (gid, vsid))
+    current_bus_lines = {int(r["vehicle_id"]): int(r["line_id"]) for r in current_bus_rows}
+    bus_line_started_at = {}
+    if current_bus_lines:
+        bus_history = rows("""SELECT vs.vehicle_id, vs.line_id, s.game_time_ms
+                              FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
+                              WHERE s.game_id=? AND vs.vehicle_id IN (%s)
+                                AND s.game_time_ms IS NOT NULL
+                              ORDER BY vs.vehicle_id, s.game_time_ms""" %
+                            ",".join("?" for _ in current_bus_lines),
+                            (gid, *sorted(current_bus_lines)))
+        previous_line = {}
+        for history in bus_history:
+            vid = int(history["vehicle_id"])
+            historical_line = int(history["line_id"]) if history.get("line_id") is not None else None
+            if vid not in previous_line or previous_line[vid] != historical_line:
+                bus_line_started_at[vid] = int(history["game_time_ms"]) if historical_line is not None else None
+            previous_line[vid] = historical_line
+    current_game_time_row = one("SELECT game_time_ms FROM snapshot WHERE snapshot_id=?", (vsid,))
+    current_game_time_ms = int(current_game_time_row["game_time_ms"]) if current_game_time_row and current_game_time_row.get("game_time_ms") is not None else None
+
     # Passenger cargo has the language-neutral key "passengers".
     passenger_ids = {r["cargo_id"] for r in rows(
         "SELECT cargo_id FROM cargo_type WHERE game_id=? AND lower(COALESCE(key,''))='passengers'", (gid,))}
@@ -757,9 +793,28 @@ def api_vehicle_needs(q: dict) -> dict:
             # A bus supply line must retain at least one bus even when nobody is waiting.
             required_count = max(1, math.ceil(waiting / capacity)) if capacity > 0 else 1
 
-            # Buy only the capacity deficit, rounded up to whole buses of the largest current size.
-            if capacity > 0 and waiting > total_capacity:
-                buy_count = math.ceil((waiting - total_capacity) / capacity)
+            # Keep the existing capacity-deficit purchase rule. Also buy one bus when
+            # adding it would bring projected headway below six minutes, but only after
+            # the youngest bus has spent at least six in-game minutes on this line.
+            capacity_buy_count = math.ceil((waiting - total_capacity) / capacity) if capacity > 0 and waiting > total_capacity else 0
+            headway_seconds = headway_by_line.get(int(line_id))
+            youngest_bus_age_seconds = None
+            if current_game_time_ms is not None:
+                ages_ms = [
+                    current_game_time_ms - bus_line_started_at[vid]
+                    for vid, assigned_line in current_bus_lines.items()
+                    if assigned_line == int(line_id) and bus_line_started_at.get(vid) is not None
+                ]
+                if ages_ms:
+                    youngest_bus_age_seconds = max(0, min(ages_ms) / 1000.0)
+            frequency_buy = (
+                headway_seconds is not None
+                and vehicle_count > 0
+                and headway_seconds * vehicle_count / (vehicle_count + 1) < 360
+                and youngest_bus_age_seconds is not None
+                and youngest_bus_age_seconds >= 360
+            )
+            buy_count = max(capacity_buy_count, 1 if frequency_buy else 0)
 
             candidates = rows("""SELECT v.vehicle_id, v.name, COALESCE(v.capacity,0) AS capacity
                                  FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
@@ -780,10 +835,17 @@ def api_vehicle_needs(q: dict) -> dict:
             for candidate in candidates:
                 if len(sell_vehicles) >= max_sell:
                     break
-                # Every bus is counted at the line's largest bus capacity.
-                candidate_capacity = capacity
+                # Never sell if removing this bus would push the projected headway
+                # above six minutes. Re-evaluate against the remaining fleet each time.
                 if remaining_count - 1 < required_count:
                     break
+                if headway_seconds is None or remaining_count <= 1:
+                    break
+                projected_headway_after_sale = headway_seconds * vehicle_count / (remaining_count - 1)
+                if projected_headway_after_sale > 360:
+                    break
+                # Every bus is counted at the line's largest bus capacity.
+                candidate_capacity = capacity
                 if remaining_capacity - candidate_capacity < waiting:
                     continue
                 sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
@@ -814,7 +876,10 @@ def api_vehicle_needs(q: dict) -> dict:
             "stop_name": demand_stop.get("stop_name"), "waiting": waiting,
             "line_waiting": line_waiting if vehicle_type == "TRAM" else waiting,
             "free_capacity": free_capacity if vehicle_type == "TRAM" else None,
-            "capacity": largest_capacity, "total_capacity": v.get("total_capacity"), "recommendation": recommendation,
+            "capacity": largest_capacity, "total_capacity": v.get("total_capacity"),
+            "headway_seconds": headway_by_line.get(int(line_id)) if vehicle_type == "BUS" else None,
+            "youngest_bus_age_seconds": youngest_bus_age_seconds if vehicle_type == "BUS" else None,
+            "recommendation": recommendation,
         })
     passenger_line_ids: set[int] = set()
     if passenger_ids:
