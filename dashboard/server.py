@@ -794,8 +794,8 @@ def api_vehicle_needs(q: dict) -> dict:
             required_count = max(1, math.ceil(waiting / capacity)) if capacity > 0 else 1
 
             # Keep the existing capacity-deficit purchase rule. Also buy one bus when
-            # adding it would bring projected headway below six minutes, but only after
-            # the youngest bus has spent at least six in-game minutes on this line.
+            # the current headway is over six minutes, then wait at least six in-game
+            # minutes after that bus joins the line before recommending the next one.
             capacity_buy_count = math.ceil((waiting - total_capacity) / capacity) if capacity > 0 and waiting > total_capacity else 0
             headway_seconds = headway_by_line.get(int(line_id))
             youngest_bus_age_seconds = None
@@ -809,9 +809,8 @@ def api_vehicle_needs(q: dict) -> dict:
                     youngest_bus_age_seconds = max(0, min(ages_ms) / 1000.0)
             frequency_buy = (
                 headway_seconds is not None
-                and headway_seconds >= 360
+                and headway_seconds > 360
                 and vehicle_count > 0
-                and headway_seconds * vehicle_count / (vehicle_count + 1) < 360
                 and youngest_bus_age_seconds is not None
                 and youngest_bus_age_seconds >= 360
             )
