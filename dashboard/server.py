@@ -721,7 +721,7 @@ def api_vehicle_needs(q: dict) -> dict:
         buy_count = 0
         if vehicle_type == "TRAM":
             # Keep the existing tram policy unchanged.
-            reserve_empty = math.ceil(waiting / largest_capacity) if largest_capacity and largest_capacity > 0 else 1
+            reserve_empty = max(1, math.ceil(waiting / largest_capacity)) if largest_capacity and largest_capacity > 0 else 1
             candidates = rows("""SELECT vs.line_id, v.vehicle_id, v.name
                                  FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
                                  WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='TRAM'
