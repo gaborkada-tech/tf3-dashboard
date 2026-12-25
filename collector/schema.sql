@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS vehicle (
     parts       TEXT,                             -- all parts in consist order, comma separated, "-" prefix = reversed
     capacities  TEXT,                             -- JSON {"<cargo id>": capacity} = what the vehicle can carry
     top_speed   INTEGER,                          -- km/h, the slowest part of the consist (model metadata)
+    purchase_time INTEGER,                        -- game_time_ms when the oldest vehicle part was purchased
     last_seen   TEXT NOT NULL,
     PRIMARY KEY (game_id, vehicle_id)
 );
