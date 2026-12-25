@@ -762,12 +762,21 @@ end
 local function collectVehicles()
 	local out = {}
 	local sys = api.engine.system
+	-- Same helper as the in-game Age column; purchaseTime belongs to the oldest part.
+	local vehicleUtil
+	pcall(function() vehicleUtil = ug_require "::/gui/line_vehicle_mgmt/vehicle_util.tl" end)
 	for _, v in ipairs(arr(api.engine.util.vehicle.getVehicles())) do
 		local tv = comp(v, api.type.ComponentType.TRANSPORT_VEHICLE)
 		if tv then
 			local rec = { id = v, state = enumName("TransportVehicleState", VSTATES, tv.state), line = num(tv.line), stop_index = num(tv.stopIndex),
 				user_stopped = tv.userStopped and true or false, no_path = tv.noPath and true or false, depot = num(tv.depot),
 				days_in_depot = num(tv.daysInDepot), days_at_terminal = num(tv.daysAtTerminal) }
+			if vehicleUtil then
+				pcall(function()
+					local age = vehicleUtil.getAge(v)
+					if age then rec.purchase_time = num(age.purchaseTime) end
+				end)
+			end
 			pcall(function() rec.speed = num(api.engine.util.vehicle.getSpeed(v)) end)
 			pcall(function() rec.pos = vec3(api.engine.util.vehicle.getPosition(v)) end)
 			-- load = items on board; cargo = the same split by cargo type (what the game draws above the wagons),
