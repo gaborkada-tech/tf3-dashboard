@@ -99,6 +99,27 @@ def clean_enum(v: Any) -> Any:
     return v
 
 
+def normalize_capacities(value: Any) -> dict[str, int] | None:
+    """Normalize the mod's per-cargo capacity map for JSON storage.
+
+    Lua table keys may be strings (for example ["17"]) or integers. Store
+    cargo IDs consistently as strings and ignore malformed entries.
+    """
+    if not isinstance(value, dict):
+        return None
+    normalized: dict[str, int] = {}
+    for cargo_id, capacity in value.items():
+        try:
+            key = str(int(cargo_id))
+            amount = int(capacity)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if amount < 0:
+            continue
+        normalized[key] = amount
+    return normalized or None
+
+
 def hz_to_headway(hz: Any) -> float | None:
     """Game reports line frequency in Hz (departures per second); store seconds between departures."""
     try:
@@ -220,6 +241,7 @@ class Store:
         ("game", "label", "TEXT"),           # "<first town> · <year first seen>", to tell saves apart in the UI
         ("game", "last_game_day", "INTEGER"),  # year*10000+month*100+day of the last snapshot (kept for the UI)
         ("vehicle", "top_speed", "INTEGER"),   # km/h, the slowest part of the consist (model metadata)
+        ("vehicle", "purchase_time", "INTEGER"),  # game_time_ms when the oldest vehicle part was purchased
         ("industry_cargo", "stock", "INTEGER"),    # the pile now
         ("industry_cargo", "capacity", "INTEGER"),
         ("game", "reloads", "TEXT"),         # JSON [{at, from_day, to_day, game_time_ms, deleted}]: each reload of an older save
@@ -236,6 +258,7 @@ class Store:
         ("line_state", "balance_year", "INTEGER"),  # income - running costs over the last 12 months (mod rev 23+)
         ("line_finance", "label", "TEXT"),  # the engine's column label of a yearly line finance point
         ("industry", "is_warehouse", "INTEGER"),  # 1 = a warehouse (WAREHOUSE component, mod rev 29+), exported in the industries section
+        ("vehicle_model", "length", "REAL"),
     )
 
     # one-shot data fixes, tracked with PRAGMA user_version
@@ -526,15 +549,15 @@ class Store:
         for it in as_list(mf.get("items")):
             if not isinstance(it, dict) or it.get("id") is None:
                 continue
-            caps = it.get("capacities")
+            caps = normalize_capacities(it.get("capacities"))
             rows.append((gid, int(it["id"]), it.get("key"), it.get("name"), it.get("carrier"), it.get("category"), it.get("year_from"), it.get("year_to"),
-                         it.get("top_speed"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
-                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None,
+                         it.get("top_speed"), it.get("length"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
+                         it.get("capacity"), json.dumps(caps, separators=(",", ":")) if caps else None,
                          it.get("load_speed"), it.get("lifespan"), it.get("price"), year, now))
         self.con.execute("DELETE FROM vehicle_model WHERE game_id=?", (gid,))
-        self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, power, effort,
+        self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, length, power, effort,
                                  engine, weight_empty, weight_payload, capacity, capacities, load_speed, lifespan, price, price_year, received_at)
-                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         self.con.commit()
         return len(rows)
 
@@ -744,17 +767,18 @@ class Store:
             vid = v["id"]
             caps = v.get("capacities")
             self.con.execute(
-                """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO vehicle(game_id, vehicle_id, name, carrier, capacity, last_seen, icon_type, model, model_key, parts, capacities, top_speed, purchase_time)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(game_id, vehicle_id) DO UPDATE SET name=COALESCE(excluded.name, vehicle.name),
                    carrier=COALESCE(excluded.carrier, vehicle.carrier), capacity=COALESCE(excluded.capacity, vehicle.capacity),
                    last_seen=excluded.last_seen,
                    icon_type=COALESCE(excluded.icon_type, vehicle.icon_type), model=COALESCE(excluded.model, vehicle.model),
                    model_key=COALESCE(excluded.model_key, vehicle.model_key), parts=COALESCE(excluded.parts, vehicle.parts),
-                   capacities=COALESCE(excluded.capacities, vehicle.capacities), top_speed=COALESCE(excluded.top_speed, vehicle.top_speed)""",
+                   capacities=COALESCE(excluded.capacities, vehicle.capacities), top_speed=COALESCE(excluded.top_speed, vehicle.top_speed),
+                   purchase_time=COALESCE(excluded.purchase_time, vehicle.purchase_time)""",
                 (gid, vid, v.get("name"), clean_enum(v.get("carrier")), v.get("capacity"), now,
                  clean_enum(v.get("icon_type")), v.get("model"), v.get("model_key"), v.get("parts"),
-                 json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None, v.get("top_speed")),
+                 json.dumps(caps, separators=(",", ":")) if isinstance(caps, dict) and caps else None, v.get("top_speed"), v.get("purchase_time")),
             )
             x, y, _z = xyz(v.get("pos"))
             cargo = v.get("cargo")
@@ -812,13 +836,15 @@ class Store:
                     max_load = as_list(g(s, "max_load")) if isinstance(s, dict) else []
                     terminals = [x for x in as_list(g(s, "terminals")) if isinstance(x, dict)] if isinstance(s, dict) else []
                     alternatives = [x for x in as_list(g(s, "alternatives")) if isinstance(x, dict)] if isinstance(s, dict) else []
+                    waiting_present = isinstance(s, dict) and "waiting" in s
                     waiting = [x for x in as_list(g(s, "waiting")) if isinstance(x, dict) and x.get("cargo_type") is not None] if isinstance(s, dict) else []
                     terminals_json = json.dumps(terminals) if terminals else None
-                    waiting_json = json.dumps([{"cargo_type": x["cargo_type"] + shift, "total": g(x, "total"), "bad": g(x, "bad")} for x in waiting]) if waiting else None
+                    waiting_json = json.dumps([{"cargo_type": x["cargo_type"] + shift, "total": g(x, "total"), "bad": g(x, "bad")} for x in waiting]) if waiting_present else None
                     k = kept.get(i)
                     if k is not None and k[0] == g(s, "station_group") and not g(s, "gone"):
                         terminals_json = _merge_terminals(terminals, k[1])
-                        waiting_json = k[2]
+                        if not waiting_present:
+                            waiting_json = k[2]
                     self.con.execute(
                         """INSERT OR REPLACE INTO line_stop(game_id, line_id, stop_index, station_group, station, terminal, name,
                            load_mode, min_wait, max_wait, max_add_wait, waypoints, force_unload, no_load, max_load,
@@ -950,6 +976,43 @@ class Store:
                     key = ("in" if p.get("kind") == "in" else "out", p["cargo_type"])
                     cur = piles.setdefault(key, [0, 0])
                     cur[0] += int(p.get("stock") or 0); cur[1] += int(p.get("capacity") or 0)
+            # StorageStock uses cargo_type=-1 in the legacy stock list. The mod's
+            # stock_probe contains the actual cargo IDs and per-cargo quantities; use
+            # those for warehouses so downstream station catchments can aggregate them.
+            if i.get("warehouse"):
+                probe = i.get("stock_probe") if isinstance(i.get("stock_probe"), dict) else {}
+                probe_stocks = as_list(probe.get("stocks"))
+                configs = as_list(probe.get("calculate_stock_configs"))
+                config_by_stock: dict[int, dict] = {}
+                for cfg in configs:
+                    if not isinstance(cfg, dict):
+                        continue
+                    for stock_id in as_list(cfg.get("ids")):
+                        try:
+                            config_by_stock[int(stock_id)] = cfg
+                        except (TypeError, ValueError):
+                            continue
+                exact_piles: dict = {}
+                for stock_item in probe_stocks:
+                    if not isinstance(stock_item, dict):
+                        continue
+                    stock_id = stock_item.get("stock_id")
+                    cfg = config_by_stock.get(int(stock_id)) if stock_id is not None else None
+                    capacity = cfg.get("capacity") if isinstance(cfg, dict) else None
+                    if capacity is None:
+                        capacity = sum(int(p.get("capacity") or 0) for p in as_list(i.get("stock"))
+                                       if isinstance(p, dict))
+                    for cargo_item in as_list(stock_item.get("cargo_types")):
+                        if not isinstance(cargo_item, dict) or cargo_item.get("cargo_type") is None:
+                            continue
+                        cargo_id = cargo_item["cargo_type"]
+                        key = ("out", cargo_id)
+                        current = exact_piles.setdefault(key, [0, 0])
+                        current[0] += int(cargo_item.get("stock") or 0)
+                        current[1] += int(capacity or 0)
+                if exact_piles:
+                    piles = exact_piles
+
             for c in as_list(i.get("inputs")):
                 if isinstance(c, dict) and c.get("cargo_type") is not None:
                     pile = piles.pop(("in", c["cargo_type"]), (None, None))

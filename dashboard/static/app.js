@@ -1081,6 +1081,82 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     // average yearly balance over the last settings.balYears full financial years (server: avg_balance); "~" = fewer years
     const avgBal = (l) => { if (l.avg_balance == null) return "-"; const n = settings.balYears, k = l.avg_balance_years, part = k < n;
       return `<span class="${l.avg_balance < 0 ? "mneg" : "mpos"}" title="${esc(t("avg_balance_tip", { n }) + (part ? "\n" + t("avg_balance_partial_tip", { k, n }) : ""))}">${part ? "~" : ""}${money(l.avg_balance)}</span>`; };
+
+  async function renderVehicleNeeds() {
+    const d = await api("/api/vehicle_needs");
+    const lines = d.lines || [];
+    const freight = d.freight_adjustments || [];
+
+    const table = $("#tram-needs-table");
+    if (!lines.length) {
+      table.innerHTML = `<tbody><tr><td class="muted">${esc(t("tram_no_lines"))}</td></tr></tbody>`;
+      return;
+    }
+    const headers = ["tram_city", "tram_line", "tram_recommendation", "tram_action_vehicles", "tram_total", "tram_in_depot", "tram_empty_moving", "tram_busiest_stop", "tram_waiting", "tram_capacity", "tram_suggested_vehicle"];
+    table.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${lines.map(l => {
+      const rec = l.recommendation;
+      const parts = [];
+      if (l.expand_vehicles?.length) parts.push(t("tram_expand"));
+      if (l.shrink_carriages > 0 && l.shrink_vehicles?.length) parts.push(`Kocsik eltávolítása ×${int(l.shrink_carriages)}`);
+      if (l.buy_count > 0) parts.push(`${t("tram_buy")} ×${int(l.buy_count)}`);
+      if (l.sell_vehicles?.length) parts.push(t("tram_sell"));
+      if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
+      else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
+      else if (!parts.length) parts.push(t("tram_ok"));
+      if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
+      const label = parts.join(" · ");
+      const actionNames = l.vehicle_type === "TRAIN"
+        ? [
+            ...(l.expand_vehicles?.length ? [l.expand_vehicles.join(", ")] : []),
+            ...(l.shrink_vehicles?.length ? l.shrink_vehicles.map(v =>
+              `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${v.vehicle_id}" title="${esc("Remove " + v.remove + " carriages from " + v.name)}">${ico("select", "sm")}<span>${esc(v.name)}: −${int(v.remove)} kocsi</span></button>`
+            ) : []),
+            ...(l.buy_count > 0 ? [`${esc(l.suggested_vehicle || "Új vonatpár")} ×${int(l.buy_count)}`] : [])
+          ].join(" ") || "–"
+        : (l.sell_vehicle_ids?.length
+          ? l.sell_vehicle_ids.map((id, i) => {
+              const name = l.sell_vehicles?.[i] || ("#" + id);
+              return `<button class="btn iconbtn act" data-cmd="select_entity" data-veh="${id}" title="${esc(t("act_select") + ": " + name)}">${ico("select", "sm")}<span>${esc(name)}</span></button>`;
+            }).join(" ")
+          : (l.sell_vehicles?.length ? l.sell_vehicles.join(", ") : "–"));
+      const typeLabel = l.vehicle_type === "BUS" ? t("tram_bus") : l.vehicle_type === "SHIP" ? t("tram_ship") : l.vehicle_type === "TRAIN" ? t("tram_train") : t("tram_tram");
+      const adviceClass = l.buy_count > 0 || l.recommendation === "review" || l.recommendation === "expand" ? "buy" : l.recommendation === "shrink" || l.sell_vehicles?.length ? "sell" : "ok";
+      const adviceTitle = l.recommendation_reason ? ` title="${esc(l.recommendation_reason)}"` : "";
+      const stockCell = l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${int(l.stock)} / ${int(l.stock_capacity)} (${Math.round((l.stock_pct || 0) * 100)} %)`
+        : l.vehicle_type === "TRAIN"
+          ? `${int(l.load)} / ${int(l.capacity)} (${Math.round((l.load_ratio || 0) * 100)} %)`
+          : int(l.vehicle_type === "TRAM" ? (l.line_waiting ?? l.waiting) : l.waiting);
+      const stockTitle = l.vehicle_type === "TRAM"
+        ? `Total waiting on line; free tram capacity: ${int(l.free_capacity || 0)}`
+        : l.vehicle_type === "SHIP" && l.stock_capacity > 0
+        ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
+        : "";
+      const manageLine = `<button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${l.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button>`;
+      return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+    }).join("")}</tbody>`;
+    bindActions(table);
+
+    const freightTable = $("#freight-adjustments-table");
+    if (freightTable) {
+      if (!freight.length) {
+        freightTable.innerHTML = `<tbody><tr><td class="muted">${esc(t("freight_adjustments_empty"))}</td></tr></tbody>`;
+      } else {
+        const headers = ["supply_chain_line", "supply_chain_source", "supply_chain_cargo", "supply_chain_target", "supply_chain_capacity", "supply_chain_required_turn", "supply_chain_adjustment", "supply_chain_suggested_consist"];
+        freightTable.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${freight.map(x => {
+          const a = x.adjustment || {}, c = a.suggested_consist || {};
+          const status = a.status === "increase" ? t("supply_chain_increase") : t("supply_chain_decrease");
+          const consist = c.status === "recommended"
+            ? `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
+            : "–";
+          return `<tr><td>${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small> <button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${x.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button></td><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${num(x.actual_capacity || 0, 1)}</td><td class="num">${x.required_per_turn == null ? "–" : num(x.required_per_turn, 1)}</td><td><span class="tram-advice warn">${esc(status)}</span></td><td>${consist}</td></tr>`;
+        }).join("")}</tbody>`;
+        bindActions(freightTable);
+      }
+    }
+  }
+
+
   async function renderLines() {
     const d = await api("/api/lines", { years: settings.balYears }); const lines = d.lines || []; state.cache.lines = lines;
     state.cache.cargoTypes = d.cargo_types || [];
@@ -3738,8 +3814,125 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     if (hit) { tip.style.display = "block"; tip.style.left = (hit.mx + 14) + "px"; tip.style.top = (hit.my + 14) + "px"; tip.innerHTML = hit.txt; } else tip.style.display = "none";
   }
 
+  // ------------------------------------------------------------ supply chain
+  let supplyChainRows = [], supplyChainCols = null;
+  function renderSupplyChainCandidates() {
+    if (!supplyChainCols) return;
+    const source = ($("#supply-filter-producer").value || "").trim().toLocaleLowerCase(loc());
+    const cargo = ($("#supply-filter-cargo").value || "").trim().toLocaleLowerCase(loc());
+    const receiver = ($("#supply-filter-receiver").value || "").trim().toLocaleLowerCase(loc());
+    const filtered = supplyChainRows.filter(x =>
+      (!source || String(x.source_name || "").toLocaleLowerCase(loc()).includes(source)) &&
+      (!cargo || String(x.cargo_name || "").toLocaleLowerCase(loc()).includes(cargo)) &&
+      (!receiver || String(x.target_name || "").toLocaleLowerCase(loc()).includes(receiver))
+    );
+    renderTable($("#supply-chain-table"), supplyChainCols, filtered, {
+      defaultSort: "distance_m", defaultAsc: true, total: supplyChainRows.length,
+      empty: { icon: "industry", text: t("supply_chain_empty"), hint: t("supply_chain_empty_hint") }
+    });
+    bindActions($("#supply-chain-table"));
+  }
+  ["producer", "cargo", "receiver"].forEach(k => {
+    const input = $("#supply-filter-" + k);
+    if (input && !input.dataset.bound) {
+      input.addEventListener("input", renderSupplyChainCandidates);
+      input.dataset.bound = "1";
+    }
+  });
+  async function renderSupplyChain() {
+    const d = await api("/api/supply_chain");
+    const chains = d.chains || [], sum = d.summary || {};
+    const shipRecommendations = d.ship_recommendations || [];
+    $("#supply-chain-summary").innerHTML = [
+      ["buy", t("supply_chain_producers", { n: sum.producers || 0 })],
+      ["buy", t("supply_chain_outputs", { n: sum.outputs || 0 })],
+      ["ok", t("supply_chain_destinations", { n: sum.destinations || 0 })],
+      ["ok", t("supply_chain_active_count", { n: sum.active_routes || 0 })]
+    ].map(([kind, label]) => `<div class="tram-kpi ${kind}"><span>${esc(label)}</span></div>`).join("");
+    const active = d.active_routes || [];
+    renderTable($("#supply-chain-active-table"), [
+      { key: "line_name", label: t("supply_chain_line"), icon: "line", sticky: true,
+        render: x => `${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small>` },
+      { key: "source_name", label: t("supply_chain_source"), icon: "industry" },
+      { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
+      { key: "target_name", label: t("supply_chain_target"), icon: "industry" },
+      { key: "max_frequency_s", label: t("supply_chain_turnaround"), num: true,
+        render: x => x.max_frequency_s == null ? "–" : `${num(x.max_frequency_s, 1)} s` },
+      { key: "actual_capacity", label: t("supply_chain_capacity"), num: true,
+        render: x => `${num(x.actual_capacity || 0, 1)} ${esc(x.cargo_name)}` },
+      { key: "required_per_turn", label: t("supply_chain_required_turn"), num: true,
+        render: x => x.required_per_turn == null ? "–" : `${num(x.required_per_turn, 1)} ${esc(x.cargo_name)}` },
+      { key: "adjustment", label: t("supply_chain_adjustment"),
+        render: x => {
+          const a = x.adjustment || {};
+          // Port-bound ship legs have a production-based capacity assessment,
+          // which is meaningful even before the first delivery is observed.
+          if (!x.delivery_observed && !(x.transport_type === "SHIP" && x.required_per_turn != null))
+            return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
+          if (a.status === "increase") return `<span class="chip warn">${esc(t("supply_chain_increase"))}</span>`;
+          if (a.status === "decrease") return `<span class="chip warn">${esc(t("supply_chain_decrease"))}</span>`;
+          if (a.status === "ok") return `<span class="chip ok">${esc(t("supply_chain_capacity_ok"))}</span>`;
+          return `<span class="muted">${esc(t("supply_chain_insufficient_data"))}</span>`;
+        } },
+      { key: "suggested_consist", label: t("supply_chain_suggested_consist"),
+        render: x => {
+          const c = x.adjustment && x.adjustment.suggested_consist;
+          if (!c || c.status !== "recommended" || !["increase", "decrease"].includes(x.adjustment.status)) return "–";
+          return `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`;
+        } }
+    ], active, { defaultSort: "line_name", defaultAsc: true });
+    const flat = [];
+    chains.forEach(c => {
+      if (!c.candidates.length) {
+        if (active.some(x => x.source_id === c.source_id && Number(x.cargo_id) === Number(c.cargo_id))) return;
+        flat.push({ ...c, recommendation_mode: "Train", target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
+        return;
+      }
+      c.candidates.forEach(x => flat.push({ ...c, ...x, recommendation_mode: "Train" }));
+    });
+    // Merge ship suggestions into the same recommendation list as rail suggestions.
+    shipRecommendations.forEach(x => flat.push({
+      ...x, recommendation_mode: "Ship", target_kind: "port", priority: 1,
+      distance_m: null, produced_year: x.flow_year, max_prod_year: x.flow_year
+    }));
+    supplyChainCols = [
+      { key: "recommendation_mode", label: "Transport", render: x => '<span class="chip">' + esc(x.recommendation_mode || "Train") + '</span>' },
+      { key: "source_name", label: t("supply_chain_source"), icon: "industry", sticky: true,
+        render: x => '<span class="entbtns">' + esc(x.source_name || "–") + (x.source_id == null ? "" : ' <small class="muted">#' + x.source_id + '</small><button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + x.source_id + '" title="' + esc(t("act_focus")) + '" ' + (!cmd.enabled || cmd.accepted === 0 ? "disabled" : "") + '>' + ico("camera", "sm") + '</button>') + '</span>' },
+      { key: "cargo_name", label: t("supply_chain_cargo"), icon: "cargo" },
+      { key: "target_name", label: t("supply_chain_target"), icon: "industry",
+        render: x => x.target_kind === "none" ? '<span class="muted">' + esc(x.target_name) + '</span>' : esc(x.target_name || "–") + (x.target_id == null ? "" : ' <small class="muted">#' + x.target_id + '</small>') },
+      { key: "route_details", label: "Route / docks", render: x => x.recommendation_mode === "Ship"
+        ? esc(x.source_dock || "–") + " → " + esc(x.target_dock || "–") + '<br><small class="muted">' + esc(x.route_line_name || "Passenger ship link") + '</small>'
+        : "–" },
+      { key: "target_kind", label: t("supply_chain_target_type"),
+        render: x => x.target_kind === "town" ? t("tab_towns") : x.target_kind === "industry" ? t("tab_industries") : x.target_kind === "port" ? "Port" : "–" },
+      { key: "priority", label: t("supply_chain_priority"), num: true,
+        render: x => x.priority == null || x.recommendation_mode === "Ship" ? "–" : x.priority === 1 ? '<span class="chip ok">' + t("supply_chain_primary") + '</span>' : '<span class="chip">' + t("supply_chain_fallback_n", { n: x.priority }) + '</span>' },
+      { key: "distance_m", label: t("supply_chain_distance"), num: true,
+        render: x => x.distance_m == null ? "–" : num(x.distance_m / 1000, 2) + " km" },
+      { key: "produced_year", label: t("supply_chain_production"), num: true,
+        render: x => x.recommendation_mode === "Ship" ? int(x.flow_year || 0) : int(x.produced_year || 0) + " / " + int(x.max_prod_year || 0) },
+      { key: "target_demand", label: t("supply_chain_demand"), num: true,
+        render: x => x.target_demand == null ? "–" : int(x.target_demand) },
+      { key: "recommended_fleet", label: "Recommended fleet",
+        render: x => {
+          if (x.recommendation_mode === "Ship") return x.suggested_vehicle
+            ? '<b>' + esc(x.suggested_vehicle) + '</b> × ' + int(x.suggested_vehicle_count) + '<br><small class="muted">' + int(x.suggested_vehicle_capacity) + ' ' + esc(x.cargo_name) + ' / ship · ' + (x.estimated_cycle_s == null ? "cycle n/a" : num(x.estimated_cycle_s, 1) + " s cycle") + '</small>'
+            : '<span class="muted">Route found; cycle or compatible model unavailable</span>';
+          const c = x.train_consist;
+          if (!c || c.status !== "recommended") return '<span class="muted">' + esc(t("supply_chain_no_consist")) + '</span>';
+          return '<b>' + esc(c.locomotive.name || "–") + '</b> + ' + c.wagon_count + ' × ' + esc(c.wagon.name || "–") + '<br><small class="muted">' + t("supply_chain_initial_load") + ': ' + int(x.initial_load) + ' / ' + int(c.total_capacity) + ' ' + esc(x.cargo_name) + ' · ' + num(c.total_length, 1) + ' m · ' + int(c.consist_speed) + ' km/h</small>';
+        } },
+      { key: "act", label: "", noicon: true, render: x => x.target_id == null ? "" :
+        '<button class="btn iconbtn act" data-cmd="focus_entity" data-veh="' + x.target_id + '" title="' + esc(t("act_focus")) + '" ' + (!cmd.enabled || cmd.accepted === 0 ? "disabled" : "") + '>' + ico("camera", "sm") + '</button>' }
+    ];
+    supplyChainRows = flat;
+    renderSupplyChainCandidates();
+  }
+
   // ------------------------------------------------------------ refresh loop
-  const RENDER = { overview: renderOverview, lines: renderLines, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
+  const RENDER = { overview: renderOverview, lines: renderLines, "vehicle-needs": renderVehicleNeeds, "supply-chain": renderSupplyChain, vehicles: renderVehicles, towns: renderTowns, industries: renderIndustries, stations: renderStations, map: renderMap, finance: renderFinance, mechanics: renderWiki };
   let busy = false, again = false;
   // A pointer button held down = the user is mid-click. Re-rendering now would swap the element under
   // the pointer between mousedown and mouseup and the browser would drop the click (one had to click twice).

@@ -25,8 +25,8 @@ local MOD_ID = "tf3_dashboard_export"
 -- (rev 27, same schema 7: folder heightmaps instead of towns_industries; companion >= 0.18.0 reads all layouts)
 -- (rev 28, same schema: camera heading east / west fixed, low cinematic line tour, clearance no longer lifts the camera)
 -- (rev 29, same schema: stations[].catch also lists warehouses, entries carry kind; warehouses exported in the industries section with warehouse = true)
--- 8 (rev 30): the lines section carries the terminal numbering only (n, station, terminal); terminal details, waiting
---   cargo per stop and overlength are in tf3dash_line_detail.lua, for the line opened on the dashboard (companion >= 0.20.0)
+-- 8 (rev 30): terminal details and overlength are in tf3dash_line_detail.lua for the line opened on the dashboard;
+--   passenger waiting per stop is also exported in every slow lines cycle (companion >= 0.20.0)
 local SCHEMA = 8
 -- Build 40420 (8 Oct 2026) restricted app.saveUserdata to three userdata folders: heightmaps, mod_presets and
 -- towns_industries ("The directory you trying to access is not available or invalid" for any other, subfolders
@@ -655,12 +655,21 @@ function CATALOGUE.cargoOfSet(set)
 end
 
 local function catalogueItem(id, resName)
-	local md = api.res.modelRep.get(id)
-	md = md and md.metadata
+	local model = api.res.modelRep.get(id)
+	local md = model and model.metadata
 	local tv = md and md.transportVehicle
 	if not tv then return nil end
 	local lv = md.landVehicle or md.waterVehicle or md.airVehicle
 	local it = { id = id, key = modelKey(id), carrier = enumName("Carrier", CARRIERS, tv.carrier) }
+	-- Ask the engine for the physical model length (metres). This is more reliable than
+	-- guessing from metadata fields, which are absent on the current game build.
+	local okLength, modelLength = pcall(function()
+		return api.engine.util.vehicle.getLength(model)
+	end)
+	if okLength then
+		modelLength = num(modelLength)
+		if modelLength and modelLength > 0 then it.length = modelLength end
+	end
 	it.category = it.key and it.key:match("^([^/]+)/") or nil
 	local d = md.description
 	if d and d.name and d.name ~= "" then it.name = d.name end
@@ -678,19 +687,24 @@ local function catalogueItem(id, resName)
 	end
 	local mt = md.maintenance
 	if mt then it.lifespan = num(mt.lifespan) end  -- game days
-	-- capacity per cargo (the biggest of the load configurations of each compartment: what the vehicle can carry)
+	-- Load configurations are alternatives within a compartment. For each cargo type,
+	-- take the largest matching configuration in that compartment, then sum across compartments.
 	local caps, total = {}, 0
 	for _, comp in ipairs(arr(tv.compartments or {})) do
-		local best, bestCargo = 0, nil
+		local compartmentCaps, compartmentMax = {}, 0
 		for _, lc in ipairs(arr(comp.loadConfigs or {})) do
 			local ce = lc.cargoEntry
 			local c = ce and num(ce.capacity) or 0
-			if c > best then best = c; bestCargo = ce.cargoTypeSet end
+			if c > compartmentMax then compartmentMax = c end
+			if c > 0 and ce and ce.cargoTypeSet then
+				for _, cid in ipairs(CATALOGUE.cargoOfSet(ce.cargoTypeSet)) do
+					local k = tostring(cid)
+					compartmentCaps[k] = math.max(compartmentCaps[k] or 0, c)
+				end
+			end
 		end
-		if best > 0 and bestCargo then
-			total = total + best
-			for _, cid in ipairs(CATALOGUE.cargoOfSet(bestCargo)) do local k = tostring(cid); caps[k] = math.max(caps[k] or 0, best) end
-		end
+		total = total + compartmentMax
+		for k, c in pairs(compartmentCaps) do caps[k] = (caps[k] or 0) + c end
 	end
 	if total > 0 then it.capacity = total; it.capacities = caps end
 	it.load_speed = num(tv.loadSpeed)
@@ -748,12 +762,21 @@ end
 local function collectVehicles()
 	local out = {}
 	local sys = api.engine.system
+	-- Same helper as the in-game Age column; purchaseTime belongs to the oldest part.
+	local vehicleUtil
+	pcall(function() vehicleUtil = ug_require "::/gui/line_vehicle_mgmt/vehicle_util.tl" end)
 	for _, v in ipairs(arr(api.engine.util.vehicle.getVehicles())) do
 		local tv = comp(v, api.type.ComponentType.TRANSPORT_VEHICLE)
 		if tv then
 			local rec = { id = v, state = enumName("TransportVehicleState", VSTATES, tv.state), line = num(tv.line), stop_index = num(tv.stopIndex),
 				user_stopped = tv.userStopped and true or false, no_path = tv.noPath and true or false, depot = num(tv.depot),
 				days_in_depot = num(tv.daysInDepot), days_at_terminal = num(tv.daysAtTerminal) }
+			if vehicleUtil then
+				pcall(function()
+					local age = vehicleUtil.getAge(v)
+					if age then rec.purchase_time = num(age.purchaseTime) end
+				end)
+			end
 			pcall(function() rec.speed = num(api.engine.util.vehicle.getSpeed(v)) end)
 			pcall(function() rec.pos = vec3(api.engine.util.vehicle.getPosition(v)) end)
 			-- load = items on board; cargo = the same split by cargo type (what the game draws above the wagons),
@@ -1071,8 +1094,8 @@ end
 
 -- Each slow section is split in two: a "begin" that lists the items and fetches the shared maps once, and an
 -- "item" function called for one entity at a time by the time-sliced driver (see slowJob below).
-local function linesBegin(player, cargoNames)
-	return arr(api.engine.system.lineSystem.getLinesForPlayer(player)), { names = cargoNames }
+local function linesBegin(player, cargoNames, passengerId)
+	return arr(api.engine.system.lineSystem.getLinesForPlayer(player)), { names = cargoNames, passenger_id = passengerId }
 end
 
 -- The line detail (rev 30): what only the side panel of the opened line shows, collected for that one line, in ONE
@@ -1164,6 +1187,8 @@ end
 local function lineItem(l, ctx)
 	local sys = api.engine.system
 	local cargoNames = ctx.names
+	local passengerId = ctx.passenger_id
+	local passengerLine = false
 	do
 		local line = comp(l, api.type.ComponentType.LINE)
 		if not line then return nil end
@@ -1210,6 +1235,7 @@ local function lineItem(l, ctx)
 				local ct = dense and (num(k) - 1) or num(k)
 				local used, cap = num(u.used), num(u.capacity)
 				if ct and ((used or 0) > 0 or (cap or 0) > 0) then
+					if passengerId ~= nil and ct == passengerId then passengerLine = true end
 					rec.capacity[#rec.capacity + 1] = { cargo_type = ct, cargo = cargoNames[ct], used = used, capacity = cap }
 				end
 			end
@@ -1232,8 +1258,8 @@ local function lineItem(l, ctx)
 			rec.transport_modes = modes
 		end) end
 		mark("modes")
-		-- stops: configuration and terminal numbering (what every view needs). Terminal details, waiting cargo and the
-		-- overlength check are the line detail above (rev 30, #188).
+		-- stops: configuration and terminal numbering (what every view needs). Terminal details and overlength remain
+		-- in the opened-line detail; passenger waiting is exported here for every passenger line on each slow cycle.
 		pcall(function()
 			rec.stop_list = {}
 			rec.custom_filters = line.customFilters and true or false
@@ -1263,13 +1289,29 @@ local function lineItem(l, ctx)
 				-- a stop whose station was bulldozed while the line still lists it: the engine utils below walk the
 				-- station's terminals and the transport network and assert on the dead entity. Export the bare stop.
 				if not wholeStop[i] then st.gone = true end
-				if not st.gone then pcall(function()
-					-- terminals of the station group + which ones this stop may use (main = station/terminal above)
-					local alts = {}
-					for _, a in ipairs(arr(s.alternativeTerminals)) do alts[#alts + 1] = { station = num(a.station), terminal = num(a.terminal) } end
-					st.alternatives = alts
-					st.terminals = terminalsOfGroup(s.stationGroup, nil, nil, nil, false)
-				end) end
+				if not st.gone then
+					pcall(function()
+						-- terminals of the station group + which ones this stop may use (main = station/terminal above)
+						local alts = {}
+						for _, a in ipairs(arr(s.alternativeTerminals)) do alts[#alts + 1] = { station = num(a.station), terminal = num(a.terminal) } end
+						st.alternatives = alts
+						st.terminals = terminalsOfGroup(s.stationGroup, nil, nil, nil, false)
+					end)
+					-- Passenger waiting is line-specific. Export it with every slow line cycle, not only
+					-- for the line whose detail panel happens to be open.
+					if passengerLine and passengerId ~= nil then
+						local okWaiting, waiting = pcall(function()
+							local q = api.engine.util.cargo.getCargoQualityDataAtStop(l, i - 1, passengerId)
+							local w = {}
+							local total = num(q.countTotal)
+							if total and total > 0 then
+								w[#w + 1] = { cargo_type = passengerId, total = total, bad = num(q.countBad) or 0 }
+							end
+							return w
+						end)
+						if okWaiting then st.waiting = waiting end
+					end
+				end
 				rec.stop_list[i] = st
 			end
 			mark("stop_config")
@@ -1567,6 +1609,70 @@ local function industryItem(i, ctx)
 				if c then local m = c.transf; rec.pos = { x = num(m[13]), y = num(m[14]), z = num(m[15]) }; rec.construction = c.fileName end
 			end)
 			pcall(readPiles, rec, wh.stockList)
+
+			-- Diagnostic export: ask the same cargo utility used by the warehouse UI for its stock
+			-- configurations, and independently enumerate cargo types/counts through the stock API.
+			-- This is intentionally additive: existing stock fields and dashboard behaviour stay unchanged.
+			local probe = { stock_list = num(wh.stockList), stocks = {} }
+			local function plain(value, depth, seen)
+				local tv = type(value)
+				if tv == "nil" or tv == "boolean" or tv == "number" or tv == "string" then return value end
+				if depth <= 0 then return tostring(value) end
+				if tv ~= "table" and tv ~= "userdata" then return tostring(value) end
+				if seen[value] then return "<cycle>" end
+				seen[value] = true
+				local out, n = {}, 0
+				local ok = pcall(function()
+					for k, v in pairs(value) do
+						n = n + 1
+						if n <= 200 then out[tostring(k)] = plain(v, depth - 1, seen) end
+					end
+				end)
+				if not ok or n == 0 then
+					local len = 0
+					pcall(function() len = math.min(#value, 200) end)
+					for j = 1, len do
+						local got, v = pcall(function() return value[j] end)
+						if got then out[j] = plain(v, depth - 1, seen) end
+					end
+				end
+				seen[value] = nil
+				if next(out) == nil then return tostring(value) end
+				return out
+			end
+			local okUtil, cargoUtil = pcall(function() return ug_require("::/gui/main/cargo_util.tl") end)
+			if okUtil and cargoUtil and type(cargoUtil.calculateStockConfigs) == "function" then
+				local okCfg, configs = pcall(cargoUtil.calculateStockConfigs, wh.stockList)
+				if okCfg then probe.calculate_stock_configs = plain(configs, 6, {})
+				else probe.calculate_stock_configs_error = tostring(configs) end
+			else
+				probe.cargo_util_error = tostring(cargoUtil)
+			end
+			local slc = comp(wh.stockList, api.type.ComponentType.STOCK_LIST)
+			local stockList = arr(slc and slc.stocks)
+			local stockSystem = api.engine.system.simEntityAtStockSystem
+			for stockIndex, stock in ipairs(stockList) do
+				local stockId = stockIndex - 1
+				local entry = { stock_id = stockId, cargo_type_field = num(stock.cargoType),
+					stock_type = enumName("StockListType", { "InputStock", "OutputStock", "StorageStock" }, stock.type),
+					cargo_types = {} }
+				local okTypes, types = pcall(api.engine.util.stock.getStockCargoTypes, wh.stockList, stockId)
+				if okTypes then
+					for _, cargoType in ipairs(arr(types)) do
+						local ct = num(cargoType)
+						local cargo = { cargo_type = ct, cargo = ct and cargoNames[ct] or nil }
+					local okCount, amount = pcall(stockSystem.getStockCountForCargoType, wh.stockList, stockId, cargoType)
+					if okCount then cargo.stock = num(amount) else cargo.count_error = tostring(amount) end
+					entry.cargo_types[#entry.cargo_types + 1] = cargo
+				end
+			else
+				entry.cargo_types_error = tostring(types)
+			end
+			local okTotal, total = pcall(stockSystem.getStockCount, wh.stockList, stockId)
+			if okTotal then entry.total_stock = num(total) else entry.total_stock_error = tostring(total) end
+			probe.stocks[#probe.stocks + 1] = entry
+			end
+			rec.stock_probe = probe
 			return rec
 		end
 		local ind = comp(i, api.type.ComponentType.INDUSTRY)
@@ -1748,7 +1854,7 @@ end
 -- spent and resumes on the next frame. The result replaces slowCache in one go when the job is complete, so the
 -- snapshot never mixes two cycles (slow_seq semantics unchanged for the collector).
 local SLOW_SECTIONS = {
-	{ name = "lines", begin = function(c) return linesBegin(c.player, c.names) end, item = lineItem },
+	{ name = "lines", begin = function(c) return linesBegin(c.player, c.names, c.passenger_id) end, item = lineItem },
 	{ name = "stations", begin = function(c) return stationsBegin(c.player, c.names) end, item = stationItem },
 	{ name = "towns", begin = function(c) return townsBeginParts(c.names, c.first) end, item = townItem,
 	  label = function(it) return tostring(it[1]) .. "/" .. tostring(it[2]) end },
@@ -1764,6 +1870,10 @@ local slowWriteQueue = {}  -- section names of slowPending still to be written
 local slowFailure = nil    -- error text of the last failed cycle, reported in every fast snapshot until a cycle succeeds
 
 local function slowJobStart(player, names, keys, seqNow)
+	local passengerId = nil
+	for id, key in pairs(keys or {}) do
+		if key == "passengers" then passengerId = id; break end
+	end
 	local slow = { errors = {} }
 	section(slow, "company", collectCompany)
 	slow.cargo_types = {}
@@ -1772,7 +1882,7 @@ local function slowJobStart(player, names, keys, seqNow)
 	-- snapshot was written between two cycles
 	if slowCache and slowCache.collected_seq and seqNow <= slowCache.collected_seq then seqNow = slowCache.collected_seq + 1 end
 	slow.collected_seq = seqNow
-	slowJob = { slow = slow, common = { player = player, names = names, first = slowCache == nil }, sec = 1, items = nil, ctx = nil, i = 0,
+	slowJob = { slow = slow, common = { player = player, names = names, passenger_id = passengerId, first = slowCache == nil }, sec = 1, items = nil, ctx = nil, i = 0,
 		started = os.clock(), steps = 0, worst = {} }
 end
 
@@ -3068,7 +3178,30 @@ local COMMANDS = {
 	-- camera (GUI thread only, no simulation command involved)
 	focus_entity = function(args)
 		local e = num(args and args.entity); if not e then error("missing args.entity") end
-		api.gui.camera.focusEntity(e); return true
+		if not api.engine.entityExists(e) then error("entity does not exist: " .. tostring(e)) end
+
+		-- A running dashboard camera path writes setCameraData every frame and would immediately
+		-- overwrite focusEntity. Likewise follow_view keeps applying its framing while it settles.
+		camPathStop("focus_entity")
+		followFrame = nil
+
+		-- focusEntity does not reliably detach an existing follow camera. The game's own camera
+		-- controls detach it by focusing the current position first, then applying the new target.
+		local okF, f = pcall(api.gui.camera.getFollowEntity)
+		if okF and type(f) == "table" and (num(f[1]) or 0) > 0 then
+			local c = api.gui.camera.getCameraData()
+			api.gui.camera.focusPosition(api.type.Vec3f.new(num(c.x) or 0, num(c.y) or 0, 0), num(c.z) or 600)
+		end
+
+		api.gui.camera.focusEntity(e)
+		local okC, c = pcall(api.gui.camera.getCameraData)
+		if okC and c then
+			debug(string.format("focus_entity %d -> camera %.1f, %.1f, distance %.1f",
+				e, num(c.x) or 0, num(c.y) or 0, num(c.z) or 0))
+		else
+			debug("focus_entity " .. tostring(e) .. " -> camera data unavailable")
+		end
+		return true
 	end,
 	focus_position = function(args)
 		local x, y = num(args and args.x), num(args and args.y)
