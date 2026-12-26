@@ -693,6 +693,26 @@ local function catalogueItem(id, resName)
 	-- Temporary, targeted diagnostics for model 4997: preserve the game's raw
 	-- compartment/load-config cargo type sets so in-game compatibility can be checked.
 	local capacityDebug = num(id) == 4997 and { compartments = {} } or nil
+	-- Also export the cargo classes of grain (cargo id 1) to verify the BULK match.
+	if capacityDebug then
+		pcall(function()
+			for cargoId, cargoResName in pairs(api.res.cargoTypeRep.getAll()) do
+				if num(cargoId) == 1 then
+					local cargoModel = api.res.cargoTypeRep.get(cargoId)
+					local classes = {}
+					for _, className in ipairs(arr(cargoModel and cargoModel.cargoClasses or {})) do
+						classes[#classes + 1] = tostring(className)
+					end
+					capacityDebug.grain_cargo_type = {
+						id = 1,
+						resource = tostring(cargoResName),
+						cargo_classes = classes
+					}
+					break
+				end
+			end
+		end)
+	end
 	for compIndex, comp in ipairs(arr(tv.compartments or {})) do
 		local compartmentCaps, compartmentMax = {}, 0
 		local debugComp = capacityDebug and { index = compIndex, load_configs = {} } or nil
