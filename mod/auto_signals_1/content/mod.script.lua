@@ -30,7 +30,7 @@ local MIN_DISTANCE = 100
 local MAX_DISTANCE = 2000
 local STEP = 50
 
-local DEFAULT_DISTANCE = 500
+local DEFAULT_DISTANCE = 350
 
 -- updateScript.params key with the defaults of the signal's own params.
 local DEFAULTS_KEY = "auto_signals_defaults"
