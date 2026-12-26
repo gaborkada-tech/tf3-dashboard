@@ -690,9 +690,13 @@ local function catalogueItem(id, resName)
 	-- Load configurations are alternatives within a compartment. For each cargo type,
 	-- take the largest matching configuration in that compartment, then sum across compartments.
 	local caps, total = {}, 0
-	for _, comp in ipairs(arr(tv.compartments or {})) do
+	-- Temporary, targeted diagnostics for model 4997: preserve the game's raw
+	-- compartment/load-config cargo type sets so in-game compatibility can be checked.
+	local capacityDebug = num(id) == 4997 and { compartments = {} } or nil
+	for compIndex, comp in ipairs(arr(tv.compartments or {})) do
 		local compartmentCaps, compartmentMax = {}, 0
-		for _, lc in ipairs(arr(comp.loadConfigs or {})) do
+		local debugComp = capacityDebug and { index = compIndex, load_configs = {} } or nil
+		for loadConfigIndex, lc in ipairs(arr(comp.loadConfigs or {})) do
 			local ce = lc.cargoEntry
 			local c = ce and num(ce.capacity) or 0
 			if c > compartmentMax then compartmentMax = c end
@@ -702,11 +706,37 @@ local function catalogueItem(id, resName)
 					compartmentCaps[k] = math.max(compartmentCaps[k] or 0, c)
 				end
 			end
+			if debugComp then
+				local debugConfig = { index = loadConfigIndex, capacity = c }
+				local set = ce and ce.cargoTypeSet
+				if set then
+					local debugSet = {}
+					for _, field in ipairs({ "cargoTypesIncluded", "cargoClassesIncluded", "cargoClassesExcluded" }) do
+						local values = {}
+						pcall(function()
+							for _, value in ipairs(arr(set[field] or {})) do values[#values + 1] = tostring(value) end
+						end)
+						debugSet[field] = values
+					end
+					local resolved = {}
+					pcall(function()
+						for _, cid in ipairs(arr(api.engine.util.getAllCargoForCargoTypeSet(set))) do
+							local value = num(cid)
+							if value then resolved[#resolved + 1] = value end
+						end
+					end)
+					debugSet.engine_cargo_ids = resolved
+					debugConfig.cargo_type_set = debugSet
+				end
+				debugComp.load_configs[#debugComp.load_configs + 1] = debugConfig
+			end
 		end
 		total = total + compartmentMax
 		for k, c in pairs(compartmentCaps) do caps[k] = (caps[k] or 0) + c end
+		if debugComp then capacityDebug.compartments[#capacityDebug.compartments + 1] = debugComp end
 	end
 	if total > 0 then it.capacity = total; it.capacities = caps end
+	if capacityDebug then it.capacity_debug = capacityDebug end
 	it.load_speed = num(tv.loadSpeed)
 	-- price at the current year: the engine's own figure for a new part of this model
 	local okP, errP = pcall(function()
