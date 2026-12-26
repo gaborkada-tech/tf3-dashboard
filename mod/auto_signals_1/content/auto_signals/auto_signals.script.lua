@@ -18,7 +18,7 @@ local DIRECTION_KEY = "auto_signals_direction" -- values { Forward, Backward }
 local MIN_DISTANCE = 100
 local MAX_DISTANCE = 2000
 local STEP = 50
-local DEFAULT_DISTANCE = 500
+local DEFAULT_DISTANCE = 350
 local MAX_EDGES = 1000   -- safety limit for the track walk
 local MAX_JOBS = 20
 local STATE_VERSION = 2  -- bump when the event subscriptions change
@@ -180,12 +180,17 @@ local function plan(signalEntity, distance, replace, backward)
 	end
 
 	local first = edgeList[1]
-	local startPos = (first.isBackward and (first.length - newSig.pos) or newSig.pos) + distance
+	local startAnchor = first.isBackward and (first.length - newSig.pos) or newSig.pos
 	local lastPos = edgeList[#edgeList].endPos
-	-- no tiny block in front of the stop
+	local sectionLength = math.max(0, lastPos - startAnchor)
+	-- The configured distance is a minimum. Fit an integer number of equal
+	-- intervals into the section so the signals are evenly distributed.
+	local intervalCount = math.floor(sectionLength / distance + 1e-9)
+	local signalCount = math.max(0, intervalCount - 1)
+	local spacing = signalCount > 0 and (sectionLength / (signalCount + 1)) or 0
 	local positions = {}
-	for p = startPos, lastPos - distance * 0.25, distance do
-		positions[#positions + 1] = p
+	for i = 1, signalCount do
+		positions[#positions + 1] = startAnchor + i * spacing
 	end
 	local removeCount = 0
 	for _, edge in ipairs(edgeList) do removeCount = removeCount + #(edge.remove or {}) end
