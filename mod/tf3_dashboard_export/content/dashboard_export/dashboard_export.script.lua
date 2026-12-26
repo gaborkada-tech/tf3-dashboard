@@ -620,8 +620,21 @@ CATALOGUE.ENGINES = { "HORSE", "STEAM", "ELECTRIC", "DIESEL" }  -- api.type.enum
 -- per catalogue run (catJob.classes = { [cargo id] = { class = true } })
 function CATALOGUE.cargoOfSet(set)
 	local out = {}
+	-- Use the same repository helper as the game's vehicle store. It applies the
+	-- complete CargoTypeSet semantics, including included/excluded classes and types.
 	local ok = pcall(function()
-		for _, cid in ipairs(arr(api.engine.util.getAllCargoForCargoTypeSet(set))) do local n = num(cid); if n then out[#out + 1] = n end end
+		api.res.cargoTypeRep.forEachCargoType(set, function(cid)
+			local n = num(cid)
+			if n then out[#out + 1] = n end
+		end)
+	end)
+	if ok and #out > 0 then return out end
+	-- Compatibility fallback: this engine helper lives under util.vehicle, not util.
+	ok = pcall(function()
+		for _, cid in ipairs(arr(api.engine.util.vehicle.getAllCargoForCargoTypeSet(set))) do
+			local n = num(cid)
+			if n then out[#out + 1] = n end
+		end
 	end)
 	if ok and #out > 0 then return out end
 	local j = catJob
