@@ -3,7 +3,7 @@
 -- The four options are construction params of every rail signal (added by
 -- content/mod.script.lua). The construction menu shows a param's stored value
 -- or, without one, its defaultIndex; users saw the options jump back to the
--- defaults (500 m) when they came back to the signal tool (mod.io 2026-11).
+-- defaults (350 m) when they came back to the signal tool (mod.io 2026-11).
 --
 -- Registered as a "construction_tool" (official extension point of the
 -- construction menu), getDefinition returns nil = no menu entry of our own.
