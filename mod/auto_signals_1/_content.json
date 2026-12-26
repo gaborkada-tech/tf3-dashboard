@@ -1,0 +1,10 @@
+{
+    "archives": null,
+    "files": [
+        "mod.script.lua",
+        "auto_signals/auto_signals.gs.lua",
+        "auto_signals/auto_signals.script.lua",
+        "gui/construction/tools/auto_signals_tool.res.lua",
+        "gui/construction/tools/auto_signals_tool.script.lua"
+    ]
+}
