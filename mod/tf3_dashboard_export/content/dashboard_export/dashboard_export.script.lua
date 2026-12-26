@@ -751,19 +751,15 @@ local function catalogueItem(id, resName)
 						end)
 						debugSet[field] = values
 					end
-					local resolved, rawEntries = {}, {}
-					local rawType = "nil"
-					pcall(function()
-						local raw = api.engine.util.getAllCargoForCargoTypeSet(set)
-						rawType = type(raw)
-						for key, cid in pairs(raw or {}) do
+					local resolved = {}
+					local compatibilityOk = pcall(function()
+						api.res.cargoTypeRep.forEachCargoType(set, function(cid)
 							local value = num(cid)
-							rawEntries[#rawEntries + 1] = { key = tostring(key), value = tostring(cid), numeric_id = value }
 							if value then resolved[#resolved + 1] = value end
-						end
+						end)
 					end)
-					debugSet.engine_result_type = rawType
-					debugSet.engine_result_entries = rawEntries
+					debugSet.compatibility_source = "cargoTypeRep.forEachCargoType"
+					debugSet.compatibility_ok = compatibilityOk
 					debugSet.engine_cargo_ids = resolved
 					debugConfig.cargo_type_set = debugSet
 				end
