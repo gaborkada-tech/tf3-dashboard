@@ -1,10 +1,10 @@
 # Auto Signals (Transport Fever 3)
 
-Places more signals of the same type along the track at a chosen distance.
+Places more signals of the same type along the track, evenly distributed with a configurable minimum spacing.
 
 Inspired by the Transport Fever 2 mod "AutoSig".
 
-Version 1.4
+Version 1.5
 
 ## Usage
 
@@ -13,14 +13,15 @@ The rail signal tools get four extra options:
 | Option | Values | Default |
 |---|---|---|
 | Auto signals | Off, On | Off |
-| Distance | 100 – 2000 m (50 m steps) | 500 m |
+| Minimum spacing | 100 – 2000 m (50 m steps) | 350 m |
 | Replace existing | No, Yes | No |
 | Direction | Forward, Backward | Forward |
 
 - **Off**: the signal tool works as usual.
 - **On**: after placing a signal, signals of the same type (normal or one-way) are
-  placed at this distance in the signal's direction, up to the next signal, switch, station
-  or track end.
+  distributed evenly in the signal's direction, up to the next signal, switch, station
+  or track end. The configured value is the minimum spacing; actual spacing may be larger
+  to make the intervals equal.
 - **Direction = Backward**: the placed signal is the last one; the signals are placed behind
   it, against the direction of travel (e.g. to fill the line up to a station entry signal).
 - **Replace existing = Yes**: does not stop at signals of the same direction but removes them
@@ -64,6 +65,8 @@ to `stdout.txt`.
 All texts are written by `_tools/auto_signals/add_translations.py` (edit there, then run it).
 
 ## Changelog
+
+- **1.5** – the distance setting is now a minimum spacing; signals are evenly distributed over the available section. Default minimum spacing changed from 500 m to 350 m.
 
 - **1.4** – the signal tool remembers the chosen options (distance, on/off, replace, direction) instead of going back to
   500 m, for all signal types until the game is closed (GUI hook). Offline test `_tools/auto_signals/test_gui_offline.py`.
