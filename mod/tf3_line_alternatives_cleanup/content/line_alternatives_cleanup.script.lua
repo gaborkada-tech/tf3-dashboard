@@ -84,23 +84,12 @@ local function update(_userParams, state, _dt)
             end
 
             if removedForLine > 0 then
-                -- Engine-state commands execute immediately; callback reports success.
                 api.cmd.sendCommand(
-                    api.cmd.makeLineUpdateCmd(entity, lineData),
-                    function(_commandData, success, _resultEntities)
-                        if success then
-                            s.linesChanged = s.linesChanged + 1
-                            s.stopsChanged = s.stopsChanged + changedStopsForLine
-                            s.alternativesRemoved = s.alternativesRemoved + removedForLine
-                        else
-                            s.failedLines = s.failedLines + 1
-                            print(string.format(
-                                "[TF3 Line Alternatives Cleanup] ERROR updating line entity %s",
-                                tostring(entity)
-                            ))
-                        end
-                    end
+                    api.cmd.makeLineUpdateCmd(entity, lineData)
                 )
+                s.linesChanged = s.linesChanged + 1
+                s.stopsChanged = s.stopsChanged + changedStopsForLine
+                s.alternativesRemoved = s.alternativesRemoved + removedForLine
             end
         end
     end
@@ -109,18 +98,19 @@ local function update(_userParams, state, _dt)
         s.done = true
         s.phase = "done"
         print(string.format(
-            "[TF3 Line Alternatives Cleanup] Finished. Lines scanned: %d; lines changed: %d; stops changed: %d; alternatives removed: %d; failed line updates: %d",
+            "[TF3 Line Alternatives Cleanup] Finished. Lines scanned: %d; lines changed: %d; stops changed: %d; alternatives removed: %d",
             s.total,
             s.linesChanged,
             s.stopsChanged,
-            s.alternativesRemoved,
-            s.failedLines
+            s.alternativesRemoved
         ))
     end
 
     state:set(s)
 end
 
-return {
-    update = update,
-}
+function data()
+    return {
+        update = update,
+    }
+end
