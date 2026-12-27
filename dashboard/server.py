@@ -1956,23 +1956,25 @@ def api_supply_chain(q: dict) -> dict:
             # attaching source-specific distance and priority fields.
             candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
 
-            # Add at most the producer's allocated share of genuine surplus to one
-            # nearest compatible Export Hub. The allocation is global per cargo.
+            # Keep all compatible hubs visible to active-route matching, but
+            # allocate new export recommendations to only one nearest hub. The
+            # allocation is global per cargo and cannot exceed genuine surplus.
             export_share = export_allocations.get((int(industry_id), cargo_id), 0.0)
-            if export_share > 0:
-                compatible_hubs = [
-                    hub for hub in export_hubs_by_cargo.get(cargo_id, [])
-                    if hub.get("x") is not None and hub.get("y") is not None
-                ]
-                if compatible_hubs:
-                    hub = min(compatible_hubs, key=lambda x: math.hypot(
-                        float(x["x"]) - float(source["x"]),
-                        float(x["y"]) - float(source["y"])))
+            compatible_hubs = [
+                hub for hub in export_hubs_by_cargo.get(cargo_id, [])
+                if hub.get("x") is not None and hub.get("y") is not None
+            ]
+            if compatible_hubs:
+                nearest_hub = min(compatible_hubs, key=lambda x: math.hypot(
+                    float(x["x"]) - float(source["x"]),
+                    float(x["y"]) - float(source["y"])))
+                for hub in compatible_hubs:
+                    hub_share = export_share if int(hub["industry_id"]) == int(nearest_hub["industry_id"]) else 0.0
                     candidates.append({
                         "target_kind": "industry", "target_id": hub["industry_id"],
                         "target_name": hub["name"], "target_x": hub["x"], "target_y": hub["y"],
-                        "target_need": export_share, "target_supplied": 0,
-                        "target_demand": export_share, "target_stock": hub.get("stock"),
+                        "target_need": hub_share, "target_supplied": 0,
+                        "target_demand": hub_share, "target_stock": hub.get("stock"),
                         "target_capacity": hub.get("capacity"), "is_export_hub": True,
                     })
             if industry_id == 64879 and cargo_id == 9:
