@@ -2110,16 +2110,30 @@ def api_supply_chain(q: dict) -> dict:
                 reserved_source_flow += max(0.0, float(route.get("annual_flow") or 0))
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
 
-            # Show every compatible destination with unmet demand, even when the
-            # producer's annual output is already fully accounted for by nearer
-            # candidates. Production allocation is a separate concern; this list
-            # is the complete distance-ranked set of possible receivers.
+            # Export is strictly the last-resort outlet: do not even show a
+            # new Export Hub recommendation while any domestic receiver for this
+            # producer/cargo still lacks an active route. Booster receivers count
+            # as domestic demand too. Existing active export routes were already
+            # captured above and remain visible in active_routes.
+            has_unserved_domestic = any(
+                not candidate.get("is_export_hub")
+                and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+                and (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
+                    not in assigned_candidate_keys
+                for candidate in candidates
+            )
             candidates = [
                 candidate for candidate in candidates
                 if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
                    not in assigned_candidate_keys
                 and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+                and not (candidate.get("is_export_hub") and has_unserved_domestic)
             ]
+            # Even after domestic routes are active, keep export below every
+            # other destination in the displayed priority order.
+            candidates.sort(key=lambda c: (
+                bool(c.get("is_export_hub")), c["distance_m"],
+                c["target_kind"], c["target_name"] or ""))
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
                 candidate["priority_kind"] = "primary" if rank == 1 else "fallback"
