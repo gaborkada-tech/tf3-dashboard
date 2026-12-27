@@ -29,7 +29,18 @@ local function update(_userParams, state, _dt)
         s = newState()
     end
 
+    -- Migrate state saved by earlier mod versions and recover missing counters.
+    s.phase = s.phase or "waiting"
+    if s.done == nil then s.done = false end
+    s.index = s.index or 1
+    s.total = s.total or 0
+    s.linesChanged = s.linesChanged or 0
+    s.stopsChanged = s.stopsChanged or 0
+    s.alternativesRemoved = s.alternativesRemoved or 0
+    s.failedLines = s.failedLines or 0
+
     if s.done then
+        state:set(s)
         return
     end
 
@@ -41,8 +52,6 @@ local function update(_userParams, state, _dt)
     end
 
     if not s.entities then
-        -- LINE components cannot be enumerated through getEntitiesWithComponent
-        -- in this game context. Use the dedicated LineSystem query instead.
         s.entities = api.engine.system.lineSystem.getLinesForPlayer(
             api.engine.util.getPlayer()
         ) or {}
