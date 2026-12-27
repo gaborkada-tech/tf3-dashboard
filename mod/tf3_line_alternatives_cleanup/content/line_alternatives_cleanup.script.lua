@@ -41,11 +41,10 @@ local function update(_userParams, state, _dt)
     end
 
     if not s.entities then
-        s.entities = api.engine.getEntitiesWithComponent(
-            api.type.ComponentType.LINE,
-            {
-                requireOwnedByPlayer = api.engine.util.getPlayer(),
-            }
+        -- LINE components cannot be enumerated through getEntitiesWithComponent
+        -- in this game context. Use the dedicated LineSystem query instead.
+        s.entities = api.engine.system.lineSystem.getLinesForPlayer(
+            api.engine.util.getPlayer()
         ) or {}
 
         s.total = #s.entities
@@ -67,7 +66,6 @@ local function update(_userParams, state, _dt)
 
         local originalLine = api.engine.getComponent(entity, api.type.ComponentType.LINE)
         if originalLine and originalLine.stops then
-            -- The constructor makes an independent copy of the complete line component.
             local lineData = api.type.Line.new(originalLine)
             local removedForLine = 0
             local changedStopsForLine = 0
