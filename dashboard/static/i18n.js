@@ -33,7 +33,7 @@ window.I18N = {
     dur_s: "{n} s", dur_m: "{n} min", dur_h: "{n} h",
     // tabs
     tab_overview: "Operations", tab_vehicles: "Vehicles", tab_lines: "Lines", tab_map: "Map", tab_towns: "Towns", tab_industries: "Industries", tab_stations: "Stations & depots", tab_finance: "Finances", tab_mechanics: "Mechanics", tab_vehicle_needs: "Vehicle needs", tab_supply_chain: "Supply chain",
-    tram_needs_hint: "Buses, trams, passenger trains and cargo ships · recommendations are advisory; no vehicles are bought or sold automatically. Passenger trains get one extra carriage when a train reaches 100% occupancy.",
+    tram_needs_hint: "Buses, trams and passenger trains · recommendations are advisory; no vehicles are bought or sold automatically. Passenger trains get one extra carriage when a train reaches 100% occupancy.",
     freight_adjustments_title: "Freight train capacity adjustments",
     freight_adjustments_increase_count: "Trains to increase",
     freight_adjustments_decrease_count: "Trains to reduce",
@@ -78,11 +78,11 @@ window.I18N = {
     supply_chain_empty_hint: "The chain starts with industries that have outputs and no inputs. Check that the latest industry cargo export is available.",
 
     tram_buy_count: "Lines with vehicles to buy", tram_sell_count: "Lines with vehicles to sell", tram_expand_count: "Passenger train lines to expand", tram_ok_count: "Lines with no change",
-    tram_no_lines: "No active bus, tram, passenger train or ship lines, or no current vehicle data.",
+    tram_no_lines: "No active bus, tram or passenger train lines, or no current vehicle data.",
     tram_city: "City / industry", tram_line: "Line", tram_recommendation: "Recommendation", tram_action_vehicles: "Vehicles to sell / trains to expand", tram_total: "Vehicles", tram_in_depot: "In depot",
     tram_empty_moving: "Empty vehicles moving", tram_busiest_stop: "Demand stop / industry", tram_waiting: "Waiting / stock / train load", tram_capacity: "Vehicle capacity",
     tram_buy: "Buy", tram_sell: "Sell surplus vehicle(s)", tram_expand: "Add one carriage", tram_ok: "No change", tram_bus: "Bus", tram_tram: "Tram", tram_train: "Passenger train", tram_ship: "Ship",
-    tram_suggested_vehicle: "Preferred vehicle / model", tram_mixed_warning: "Separate passenger and cargo traffic",
+    tram_suggested_vehicle: "Preferred vehicle / model",
     tram_ship_stock_tip: "Industry stock; hover for production and shipping details.", tram_ship_production: "Produced", tram_ship_shipped: "Shipped", tram_ship_history: "High-stock history", tram_observe: "Observe stock", tram_cooldown: "Wait after fleet change",
     wiki_open: "Open in browser", wiki_note: "TF3 Mechanics, the community wiki of the game's mechanics. Needs an internet connection.",
     // overview
