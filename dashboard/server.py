@@ -2071,7 +2071,8 @@ def api_supply_chain(q: dict) -> dict:
                         initial_load = min(
                             source_stock, free_target_capacity,
                             max(0.0, float(candidate.get("target_demand") or 0))
-                            if candidate.get("is_export_hub") else free_target_capacity)
+                            if candidate.get("is_export_hub") or candidate.get("is_booster_need")
+                            else free_target_capacity)
                         candidate["initial_load"] = round(initial_load, 2)
                         candidate["train_consist"] = (
                             recommend_consist(cargo_id, initial_load)
