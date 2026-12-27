@@ -3870,7 +3870,8 @@ const rgbLit = (r, g, b, minY = 0.42) => {
           const a = x.adjustment || {};
           // Port-bound ship legs have a production-based capacity assessment,
           // which is meaningful even before the first delivery is observed.
-          if (!x.delivery_observed && !(x.transport_type === "SHIP" && x.required_per_turn != null))
+          if (!x.delivery_observed && a.status !== "discontinue_export"
+              && !(x.transport_type === "SHIP" && x.required_per_turn != null))
             return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
           if (a.status === "discontinue_export") {
             const message = a.reason === "domestic_demand_available"
