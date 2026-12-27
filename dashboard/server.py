@@ -1482,12 +1482,19 @@ def api_supply_chain(q: dict) -> dict:
     town_stock_map = {(r["town_id"], r["cargo_id"]): r for r in town_stock}
 
     industry_receivers: dict[int, list] = {}
+    export_hubs_by_cargo: dict[int, list] = {}
     for rows_for_industry in by_industry.values():
         for r in rows_for_industry:
-            if r["direction"] == "in":
-                # Normalize cargo IDs: collector/database versions may expose them
-                # with different SQLite types (e.g. INTEGER vs TEXT).
-                industry_receivers.setdefault(int(r["cargo_id"]), []).append(r)
+            if r["direction"] != "in":
+                continue
+            # Export Hub demand is a game-defined sink (often 200,000), not
+            # domestic consumption. Keep it separate so it can only receive surplus.
+            if "export hub" in str(r.get("name") or "").casefold():
+                export_hubs_by_cargo.setdefault(int(r["cargo_id"]), []).append(r)
+                continue
+            # Normalize cargo IDs: collector/database versions may expose them
+            # with different SQLite types (e.g. INTEGER vs TEXT).
+            industry_receivers.setdefault(int(r["cargo_id"]), []).append(r)
 
     town_receivers: dict[int, list] = {}
     for r in town_supply:
@@ -1502,6 +1509,55 @@ def api_supply_chain(q: dict) -> dict:
                 "target_supplied": supplied, "target_demand": max(0.0, needed - supplied),
                 "target_stock": stock.get("stock"), "target_capacity": stock.get("capacity"),
             })
+
+    # Export is a residual outlet only. Compare maximum annual production with
+    # the complete domestic annual demand (industries + towns), not with the
+    # remaining unmet demand and never with the Export Hub's artificial demand.
+    # cargo_rows excludes warehouses, so port-buffer copies cannot double-count
+    # the production of their upstream industries.
+    total_production_by_cargo: dict[int, float] = {}
+    domestic_demand_by_cargo: dict[int, float] = {}
+    producer_outputs_by_cargo: dict[int, list[dict]] = {}
+    for industry_id, rows_for_industry in by_industry.items():
+        is_export_hub = any("export hub" in str(x.get("name") or "").casefold()
+                            for x in rows_for_industry)
+        for item in rows_for_industry:
+            cargo_id = int(item["cargo_id"])
+            if item.get("direction") == "out":
+                produced = float(item.get("produced_year") or 0)
+                maximum = float(item.get("max_prod_year") or 0)
+                if produced > 0 and maximum > 0:
+                    total_production_by_cargo[cargo_id] = (
+                        total_production_by_cargo.get(cargo_id, 0.0) + maximum)
+                    producer_outputs_by_cargo.setdefault(cargo_id, []).append({
+                        "industry_id": int(industry_id), "max_prod_year": maximum})
+            elif item.get("direction") == "in" and not is_export_hub:
+                domestic_demand_by_cargo[cargo_id] = (
+                    domestic_demand_by_cargo.get(cargo_id, 0.0)
+                    + max(0.0, float(item.get("max_cons_year") or 0)))
+    for town in town_supply:
+        cargo_id = int(town["cargo_id"])
+        domestic_demand_by_cargo[cargo_id] = (
+            domestic_demand_by_cargo.get(cargo_id, 0.0)
+            + max(0.0, float(town.get("needed") or 0)))
+
+    export_allocations: dict[tuple[int, int], float] = {}
+    for cargo_id, hubs in export_hubs_by_cargo.items():
+        surplus = max(0.0, total_production_by_cargo.get(cargo_id, 0.0)
+                      - domestic_demand_by_cargo.get(cargo_id, 0.0))
+        if surplus <= 0 or not hubs:
+            continue
+        remaining = surplus
+        # Allocate the surplus once across real producers. A producer can only
+        # contribute its own maximum output, so multiple hubs cannot duplicate it.
+        for producer in sorted(producer_outputs_by_cargo.get(cargo_id, []),
+                               key=lambda x: x["industry_id"]):
+            if remaining <= 0:
+                break
+            allocation = min(float(producer["max_prod_year"]), remaining)
+            if allocation > 0:
+                export_allocations[(producer["industry_id"], cargo_id)] = allocation
+                remaining -= allocation
 
     cargo_names = {r["cargo_id"]: r["name"] for r in rows(
         "SELECT cargo_id, name FROM cargo_type WHERE game_id=?", (gid,))}
@@ -1899,6 +1955,26 @@ def api_supply_chain(q: dict) -> dict:
             # Town receiver dictionaries are shared between producer chains; copy them before
             # attaching source-specific distance and priority fields.
             candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
+
+            # Add at most the producer's allocated share of genuine surplus to one
+            # nearest compatible Export Hub. The allocation is global per cargo.
+            export_share = export_allocations.get((int(industry_id), cargo_id), 0.0)
+            if export_share > 0:
+                compatible_hubs = [
+                    hub for hub in export_hubs_by_cargo.get(cargo_id, [])
+                    if hub.get("x") is not None and hub.get("y") is not None
+                ]
+                if compatible_hubs:
+                    hub = min(compatible_hubs, key=lambda x: math.hypot(
+                        float(x["x"]) - float(source["x"]),
+                        float(x["y"]) - float(source["y"])))
+                    candidates.append({
+                        "target_kind": "industry", "target_id": hub["industry_id"],
+                        "target_name": hub["name"], "target_x": hub["x"], "target_y": hub["y"],
+                        "target_need": export_share, "target_supplied": 0,
+                        "target_demand": export_share, "target_stock": hub.get("stock"),
+                        "target_capacity": hub.get("capacity"), "is_export_hub": True,
+                    })
             if industry_id == 64879 and cargo_id == 9:
                 supply_chain_diagnostics["abasar_farm_vegetable"] = {
                     "output_cargo_id": output["cargo_id"],
@@ -1927,7 +2003,10 @@ def api_supply_chain(q: dict) -> dict:
                             "status": "unavailable", "reason": "stock_data_unavailable"}
                     else:
                         free_target_capacity = max(0.0, target_capacity - target_stock)
-                        initial_load = min(source_stock, free_target_capacity)
+                        initial_load = min(
+                            source_stock, free_target_capacity,
+                            max(0.0, float(candidate.get("target_demand") or 0))
+                            if candidate.get("is_export_hub") else free_target_capacity)
                         candidate["initial_load"] = round(initial_load, 2)
                         candidate["train_consist"] = (
                             recommend_consist(cargo_id, initial_load)
