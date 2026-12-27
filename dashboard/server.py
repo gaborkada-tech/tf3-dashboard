@@ -1109,7 +1109,6 @@ def api_vehicle_needs(q: dict) -> dict:
     # Reuse the active rail/warehouse assignments: a port warehouse may unload to a
     # connected rail receiver instead of a consumer located directly beside the port.
     supply = api_supply_chain(q)
-    port_rail_routes = supply.get("active_routes") or []
 
     result.sort(key=lambda x: ({"buy_sell": 0, "buy": 0, "review": 0, "expand": 0, "sell": 1, "shrink": 1, "ok": 2}[x["recommendation"]],
                                (x["town_name"] or "").casefold(), x["line_name"].casefold()))
