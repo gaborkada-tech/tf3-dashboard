@@ -1,0 +1,15 @@
+{
+  "name": "TF3 Line Alternatives Cleanup",
+  "summary": "One-time removal of alternative terminals from all player lines.",
+  "description": "A one-shot diagnostic utility for Transport Fever 3. It clears only alternativeTerminals from every stop on player-owned lines. Primary terminals, stop order, waypoints, cargo filters and other line settings are preserved. The action is opt-in through the mod parameter and runs once per save.",
+  "authors": [
+    {
+      "name": "Custom utility",
+      "role": "CREATOR"
+    }
+  ],
+  "tags": [
+    "Script Mod"
+  ],
+  "url": ""
+}

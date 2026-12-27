@@ -1,0 +1,31 @@
+{
+  "modId": "tf3_line_alternatives_cleanup",
+  "revision": 1,
+  "preRunScript": "",
+  "runScript": "",
+  "postRunScript": "",
+  "dependencies": null,
+  "incompatibilities": null,
+  "params": [
+    {
+      "key": "runCleanup",
+      "name": "Cleanup action",
+      "tooltip": "Choose 'Remove all alternatives' to clear alternative terminals from every player-owned line stop once. The default does nothing.",
+      "uiType": "Button",
+      "values": [
+        "Do nothing",
+        "Remove all alternatives"
+      ],
+      "defaultIndex": 0,
+      "yearFrom": 0,
+      "yearTo": 0
+    }
+  ],
+  "options": null,
+  "severityAdd": "None",
+  "severityRemove": "Warning",
+  "cosmetic": false,
+  "visible": true,
+  "autoActivate": false,
+  "url": ""
+}
