@@ -1481,6 +1481,58 @@ def api_supply_chain(q: dict) -> dict:
                             JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})""")
     town_stock_map = {(r["town_id"], r["cargo_id"]): r for r in town_stock}
 
+    # Cargo booster needs are immediate stock targets, not annual consumption.
+    # Read them from the same snapshot as industry_cargo and reserve the missing
+    # quantity before allocating any remaining production to Export Hubs.
+    booster_receivers: dict[int, list] = {}
+    booster_reserved_by_cargo: dict[int, float] = {}
+    industry_state_rows = rows(
+        "SELECT industry_id, boosters FROM industry_state WHERE snapshot_id=?",
+        (cargo_sid["sid"],))
+    industry_state_by_id = {int(r["industry_id"]): r for r in industry_state_rows}
+    for industry_id, rows_for_industry in by_industry.items():
+        state = industry_state_by_id.get(int(industry_id), {})
+        try:
+            booster_list = json.loads(state.get("boosters") or "null")
+        except (TypeError, ValueError):
+            booster_list = None
+        if not isinstance(booster_list, list):
+            continue
+        industry_row = rows_for_industry[0]
+        input_by_cargo = {
+            int(r["cargo_id"]): r for r in rows_for_industry
+            if r.get("direction") == "in"
+        }
+        for booster in booster_list:
+            if not isinstance(booster, dict) or booster.get("kind") != "cargo":
+                continue
+            # Keep needs even when the booster is currently inactive: the
+            # inactive state can itself be caused by the missing input cargo.
+            for need_row in booster.get("needs") or []:
+                if not isinstance(need_row, dict):
+                    continue
+                try:
+                    cargo_id = int(need_row.get("cargo_type"))
+                    needed = max(0.0, float(need_row.get("need") or 0))
+                    have = max(0.0, float(need_row.get("have") or 0))
+                except (TypeError, ValueError):
+                    continue
+                missing = max(0.0, needed - have)
+                input_row = input_by_cargo.get(cargo_id)
+                if missing <= 0 or input_row is None:
+                    continue
+                booster_reserved_by_cargo[cargo_id] = (
+                    booster_reserved_by_cargo.get(cargo_id, 0.0) + missing)
+                booster_receivers.setdefault(cargo_id, []).append({
+                    "target_kind": "industry", "target_id": int(industry_id),
+                    "target_name": industry_row["name"],
+                    "target_x": industry_row["x"], "target_y": industry_row["y"],
+                    "target_need": needed, "target_supplied": have,
+                    "target_demand": missing, "target_stock": input_row.get("stock"),
+                    "target_capacity": input_row.get("capacity"),
+                    "is_booster_need": True,
+                })
+
     industry_receivers: dict[int, list] = {}
     export_hubs_by_cargo: dict[int, list] = {}
     for rows_for_industry in by_industry.values():
@@ -1543,8 +1595,12 @@ def api_supply_chain(q: dict) -> dict:
 
     export_allocations: dict[tuple[int, int], float] = {}
     for cargo_id, hubs in export_hubs_by_cargo.items():
+        # Booster needs are point-in-time stock top-ups, not annual
+        # consumption. Reserve them once from exportable output so the same
+        # production is not simultaneously promised to farms and Export Hubs.
         surplus = max(0.0, total_production_by_cargo.get(cargo_id, 0.0)
-                      - domestic_demand_by_cargo.get(cargo_id, 0.0))
+                      - domestic_demand_by_cargo.get(cargo_id, 0.0)
+                      - booster_reserved_by_cargo.get(cargo_id, 0.0))
         if surplus <= 0 or not hubs:
             continue
         remaining = surplus
@@ -1952,6 +2008,13 @@ def api_supply_chain(q: dict) -> dict:
                     "target_demand": max(0, int(target["max_cons_year"] or 0) - int(target["delivered_year"] or 0)),
                     "target_stock": target["stock"], "target_capacity": target["capacity"],
                 })
+            # Cargo-booster inputs are explicit stock targets even though their
+            # industry_cargo annual-consumption fields are NULL. Copy shared
+            # receiver records before attaching source-specific fields.
+            candidates.extend(
+                dict(target) for target in booster_receivers.get(cargo_id, [])
+                if int(target["target_id"]) != int(industry_id)
+            )
             # Town receiver dictionaries are shared between producer chains; copy them before
             # attaching source-specific distance and priority fields.
             candidates.extend(dict(target) for target in town_receivers.get(cargo_id, []))
