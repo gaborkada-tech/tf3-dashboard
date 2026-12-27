@@ -15,6 +15,7 @@ local function newState()
         stopsChanged = 0,
         alternativesRemoved = 0,
         failedLines = 0,
+        pendingCommands = 0,
     }
 end
 
@@ -38,6 +39,7 @@ local function update(_userParams, state, _dt)
     s.stopsChanged = s.stopsChanged or 0
     s.alternativesRemoved = s.alternativesRemoved or 0
     s.failedLines = s.failedLines or 0
+    s.pendingCommands = s.pendingCommands or 0
 
     if s.done then
         state:set(s)
@@ -91,25 +93,69 @@ local function update(_userParams, state, _dt)
             end
 
             if removedForLine > 0 then
+                s.pendingCommands = s.pendingCommands + 1
                 api.cmd.sendCommand(
-                    api.cmd.makeLineUpdateCmd(entity, lineData)
+                    api.cmd.makeLineUpdateCmd(entity, lineData),
+                    function(_commandData, success)
+                        -- Count a line only after the engine confirms the command
+                        -- and a fresh component read verifies the alternatives are gone.
+                        local verifiedRemoved = 0
+                        local verifiedStops = 0
+                        local verified = false
+
+                        if success then
+                            local updatedLine = api.engine.getComponent(
+                                entity,
+                                api.type.ComponentType.LINE
+                            )
+
+                            if updatedLine and updatedLine.stops then
+                                local remaining = 0
+                                for _, updatedStop in ipairs(updatedLine.stops) do
+                                    local alternatives = updatedStop.alternativeTerminals
+                                    local count = alternatives and #alternatives or 0
+                                    remaining = remaining + count
+                                end
+
+                                if remaining == 0 then
+                                    verified = true
+                                    verifiedRemoved = removedForLine
+                                    verifiedStops = changedStopsForLine
+                                end
+                            end
+                        end
+
+                        if verified then
+                            s.linesChanged = s.linesChanged + 1
+                            s.stopsChanged = s.stopsChanged + verifiedStops
+                            s.alternativesRemoved = s.alternativesRemoved + verifiedRemoved
+                        else
+                            s.failedLines = s.failedLines + 1
+                            print(string.format(
+                                "[TF3 Line Alternatives Cleanup] Line update failed verification. Entity: %s; command success: %s",
+                                tostring(entity),
+                                tostring(success)
+                            ))
+                        end
+
+                        s.pendingCommands = math.max(0, s.pendingCommands - 1)
+                        state:set(s)
+                    end
                 )
-                s.linesChanged = s.linesChanged + 1
-                s.stopsChanged = s.stopsChanged + changedStopsForLine
-                s.alternativesRemoved = s.alternativesRemoved + removedForLine
             end
         end
     end
 
-    if s.index > s.total then
+    if s.index > s.total and s.pendingCommands == 0 then
         s.done = true
         s.phase = "done"
         print(string.format(
-            "[TF3 Line Alternatives Cleanup] Finished. Lines scanned: %d; lines changed: %d; stops changed: %d; alternatives removed: %d",
+            "[TF3 Line Alternatives Cleanup] Finished. Lines scanned: %d; lines verified changed: %d; stops changed: %d; alternatives removed: %d; failed lines: %d",
             s.total,
             s.linesChanged,
             s.stopsChanged,
-            s.alternativesRemoved
+            s.alternativesRemoved,
+            s.failedLines
         ))
     end
 
