@@ -1084,7 +1084,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
 
   async function renderVehicleNeeds() {
     const d = await api("/api/vehicle_needs");
-    const lines = d.lines || [];
+    const lines = (d.lines || []).filter(l => l.vehicle_type !== "SHIP");
     const freight = d.freight_adjustments || [];
 
     const table = $("#tram-needs-table");
@@ -1103,7 +1103,6 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       if (!parts.length && l.reason === "observing") parts.push(t("tram_observe"));
       else if (!parts.length && l.reason === "fleet_cooldown") parts.push(t("tram_cooldown"));
       else if (!parts.length) parts.push(t("tram_ok"));
-      if (l.recommendation === "review") parts.splice(0, parts.length, t("tram_mixed_warning"));
       const label = parts.join(" · ");
       const actionNames = l.vehicle_type === "TRAIN"
         ? [
