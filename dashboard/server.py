@@ -604,7 +604,7 @@ def api_lines(q: dict) -> dict:
 
 
 def api_vehicle_needs(q: dict) -> dict:
-    """Tram, bus and conservative ship fleet advice from the latest game snapshots."""
+    """Bus, tram and passenger-train fleet advice from the latest game snapshots."""
     gid = _gid()
     vehicle_sid = one("SELECT MAX(x.snapshot_id) sid FROM vehicle_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
     station_sid = one("SELECT MAX(x.snapshot_id) sid FROM station_state x JOIN snapshot s USING(snapshot_id) WHERE s.game_id=?", (gid,))
