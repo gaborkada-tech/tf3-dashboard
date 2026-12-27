@@ -2104,8 +2104,35 @@ def api_supply_chain(q: dict) -> dict:
                         matched_keys.add(key)
 
             reserved_source_flow = 0.0
+            # An already-running Export Hub route must be reviewed when domestic
+            # demand appears or when the producer no longer has any exportable surplus.
+            # Keep the route visible, but explicitly advise the player to stop it.
+            has_unmet_domestic_demand = any(
+                not target.get("is_export_hub")
+                and max(0.0, float(target.get("target_demand") or 0)) > 0
+                for target in candidates
+            )
+            producer_export_share = max(
+                0.0, float(export_allocations.get((int(industry_id), int(cargo_id)), 0.0))
+            )
             for candidate, line in matched:
                 route = make_active_route(source, output, candidate, line)
+                if candidate.get("is_export_hub"):
+                    if has_unmet_domestic_demand:
+                        route["adjustment"] = {
+                            "status": "discontinue_export",
+                            "reason": "domestic_demand_available",
+                        }
+                    elif producer_export_share <= 0:
+                        route["adjustment"] = {
+                            "status": "discontinue_export",
+                            "reason": "no_exportable_surplus",
+                        }
+                    if route["adjustment"].get("status") == "discontinue_export":
+                        # Do not show the producer's full output as an export flow
+                        # when the route is specifically flagged for termination.
+                        route["annual_flow"] = 0
+                        route["required_per_turn"] = 0
                 active_routes.append(route)
                 reserved_source_flow += max(0.0, float(route.get("annual_flow") or 0))
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
