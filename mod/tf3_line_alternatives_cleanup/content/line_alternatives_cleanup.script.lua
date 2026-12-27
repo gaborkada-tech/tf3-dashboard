@@ -8,7 +8,7 @@ local BATCH_SIZE = 4
 local function newState()
     return {
         phase = "waiting",
-        runVersion = 2,
+        runVersion = 3,
         done = false,
         index = 1,
         total = 0,
@@ -16,7 +16,7 @@ local function newState()
         stopsChanged = 0,
         alternativesRemoved = 0,
         failedLines = 0,
-        pendingCommands = 0,
+        pendingCommands = {},
     }
 end
 
@@ -33,9 +33,9 @@ local function update(_userParams, state, _dt)
 
     -- Start a fresh verification run when upgrading from the earlier
     -- counter-only version, whose "done" flag did not verify command results.
-    if s.runVersion ~= 2 then
+    if s.runVersion ~= 3 then
         s.phase = "waiting"
-        s.runVersion = 2
+        s.runVersion = 3
         s.done = false
         s.index = 1
         s.total = 0
@@ -44,7 +44,7 @@ local function update(_userParams, state, _dt)
         s.stopsChanged = 0
         s.alternativesRemoved = 0
         s.failedLines = 0
-        s.pendingCommands = 0
+        s.pendingCommands = {}
     end
 
     -- Migrate state saved by earlier mod versions and recover missing counters.
@@ -56,7 +56,7 @@ local function update(_userParams, state, _dt)
     s.stopsChanged = s.stopsChanged or 0
     s.alternativesRemoved = s.alternativesRemoved or 0
     s.failedLines = s.failedLines or 0
-    s.pendingCommands = s.pendingCommands or 0
+    s.pendingCommands = s.pendingCommands or {}
 
     if s.done then
         state:set(s)
@@ -85,6 +85,44 @@ local function update(_userParams, state, _dt)
         ))
     end
 
+    -- Verify commands on a later update by reading the line component again.
+    -- No callback is passed to sendCommand.
+    local stillPending = {}
+    for _, pending in ipairs(s.pendingCommands) do
+        if pending.waitUpdates and pending.waitUpdates > 0 then
+            pending.waitUpdates = pending.waitUpdates - 1
+            table.insert(stillPending, pending)
+        else
+            local updatedLine = api.engine.getComponent(
+                pending.entity,
+                api.type.ComponentType.LINE
+            )
+            local remaining = 0
+            if updatedLine and updatedLine.stops then
+                for _, updatedStop in ipairs(updatedLine.stops) do
+                    local alternatives = updatedStop.alternativeTerminals
+                    remaining = remaining + (alternatives and #alternatives or 0)
+                end
+            else
+                remaining = -1
+            end
+
+            if remaining == 0 then
+                s.linesChanged = s.linesChanged + 1
+                s.stopsChanged = s.stopsChanged + pending.changedStops
+                s.alternativesRemoved = s.alternativesRemoved + pending.removed
+            else
+                s.failedLines = s.failedLines + 1
+                print(string.format(
+                    "[TF3 Line Alternatives Cleanup] Line update failed verification. Entity: %s; remaining alternatives: %d",
+                    tostring(pending.entity),
+                    remaining
+                ))
+            end
+        end
+    end
+    s.pendingCommands = stillPending
+
     local processedThisTick = 0
 
     while s.index <= s.total and processedThisTick < BATCH_SIZE do
@@ -110,60 +148,23 @@ local function update(_userParams, state, _dt)
             end
 
             if removedForLine > 0 then
-                s.pendingCommands = s.pendingCommands + 1
+                -- sendCommand does not permit callbacks in this game-script context.
+                -- Queue a read-back check for the next update instead.
                 api.cmd.sendCommand(
-                    api.cmd.makeLineUpdateCmd(entity, lineData),
-                    function(_commandData, success)
-                        -- Count a line only after the engine confirms the command
-                        -- and a fresh component read verifies the alternatives are gone.
-                        local verifiedRemoved = 0
-                        local verifiedStops = 0
-                        local verified = false
-
-                        if success then
-                            local updatedLine = api.engine.getComponent(
-                                entity,
-                                api.type.ComponentType.LINE
-                            )
-
-                            if updatedLine and updatedLine.stops then
-                                local remaining = 0
-                                for _, updatedStop in ipairs(updatedLine.stops) do
-                                    local alternatives = updatedStop.alternativeTerminals
-                                    local count = alternatives and #alternatives or 0
-                                    remaining = remaining + count
-                                end
-
-                                if remaining == 0 then
-                                    verified = true
-                                    verifiedRemoved = removedForLine
-                                    verifiedStops = changedStopsForLine
-                                end
-                            end
-                        end
-
-                        if verified then
-                            s.linesChanged = s.linesChanged + 1
-                            s.stopsChanged = s.stopsChanged + verifiedStops
-                            s.alternativesRemoved = s.alternativesRemoved + verifiedRemoved
-                        else
-                            s.failedLines = s.failedLines + 1
-                            print(string.format(
-                                "[TF3 Line Alternatives Cleanup] Line update failed verification. Entity: %s; command success: %s",
-                                tostring(entity),
-                                tostring(success)
-                            ))
-                        end
-
-                        s.pendingCommands = math.max(0, s.pendingCommands - 1)
-                        state:set(s)
-                    end
+                    api.cmd.makeLineUpdateCmd(entity, lineData)
                 )
+
+                table.insert(s.pendingCommands, {
+                    entity = entity,
+                    removed = removedForLine,
+                    changedStops = changedStopsForLine,
+                    waitUpdates = 1,
+                })
             end
         end
     end
 
-    if s.index > s.total and s.pendingCommands == 0 then
+    if s.index > s.total and #s.pendingCommands == 0 then
         s.done = true
         s.phase = "done"
         print(string.format(
