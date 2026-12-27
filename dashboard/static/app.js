@@ -3875,8 +3875,15 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         } },
       { key: "suggested_consist", label: t("supply_chain_suggested_consist"),
         render: x => {
-          const c = x.adjustment && x.adjustment.suggested_consist;
-          if (!c || c.status !== "recommended" || !["increase", "decrease"].includes(x.adjustment.status)) return "–";
+          const a = x.adjustment || {};
+          if (!["increase", "decrease"].includes(a.status)) return "–";
+          if (x.transport_type === "SHIP") {
+            const s = a.suggested_ship;
+            if (!s || s.status !== "recommended") return '<span class="muted">' + esc(t("supply_chain_no_consist")) + '</span>';
+            return `<b>${esc(s.model_name || "–")}</b> × ${int(s.ship_count)}<br><small class="muted">${int(s.capacity_per_ship)} ${esc(x.cargo_name)} / ship · ${int(s.total_capacity)} ${esc(x.cargo_name)} total · ${int(a.required_capacity)} required</small>`;
+          }
+          const c = a.suggested_consist;
+          if (!c || c.status !== "recommended") return "–";
           return `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`;
         } }
     ], active, { defaultSort: "line_name", defaultAsc: true });
