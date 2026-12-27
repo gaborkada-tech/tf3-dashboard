@@ -1877,7 +1877,9 @@ def api_supply_chain(q: dict) -> dict:
         # production capacity. Inputs do not disqualify it: farms, for example, may
         # consume fertilizer while producing their own cargo.
         outputs = [r for r in items
-                   if r["direction"] == "out" and float(r["max_prod_year"] or 0) > 0]
+                   if r["direction"] == "out"
+                   and float(r.get("produced_year") or 0) > 0
+                   and float(r.get("max_prod_year") or 0) > 0]
         if not outputs:
             continue
         source = items[0]
@@ -2071,7 +2073,9 @@ def api_supply_chain(q: dict) -> dict:
             "direction": r.get("direction"), "produced_year": r.get("produced_year"),
             "max_prod_year": r.get("max_prod_year")
         } for r in cargo_rows if int(r.get("cargo_id") or -1) == 6
-           and r.get("direction") == "out" and float(r.get("max_prod_year") or 0) > 0]
+           and r.get("direction") == "out"
+           and float(r.get("produced_year") or 0) > 0
+           and float(r.get("max_prod_year") or 0) > 0]
         producers_by_stock: dict[int, list[dict]] = {}
         warehouses_by_stock: dict[int, list[dict]] = {}
         for meta in industry_meta:
@@ -2088,7 +2092,9 @@ def api_supply_chain(q: dict) -> dict:
 
         producers_by_name: dict[str, list[dict]] = {}
         for producer in cargo_rows:
-            if producer.get("direction") != "out" or float(producer.get("max_prod_year") or 0) <= 0:
+            if (producer.get("direction") != "out"
+                    or float(producer.get("produced_year") or 0) <= 0
+                    or float(producer.get("max_prod_year") or 0) <= 0):
                 continue
             producers_by_name.setdefault(normalize_stop_name(producer.get("name")), []).append(producer)
 
@@ -2157,6 +2163,7 @@ def api_supply_chain(q: dict) -> dict:
                                 output = next((r for r in by_industry.get(producer_id, [])
                                                if int(r["cargo_id"]) == cargo_id
                                                and r["direction"] == "out"
+                                               and float(r.get("produced_year") or 0) > 0
                                                and float(r.get("max_prod_year") or 0) > 0), None)
                                 if output is None:
                                     continue
@@ -2300,6 +2307,7 @@ def api_supply_chain(q: dict) -> dict:
             for cargo_id in carried:
                 producers = [r for r in cargo_rows
                              if int(r["cargo_id"]) == cargo_id and r.get("direction") == "out"
+                             and float(r.get("produced_year") or 0) > 0
                              and float(r.get("max_prod_year") or 0) > 0]
                 receivers = receiver_rows_by_cargo.get(cargo_id, [])
                 for source_stop in stops:
