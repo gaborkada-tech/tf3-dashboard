@@ -3872,6 +3872,12 @@ const rgbLit = (r, g, b, minY = 0.42) => {
           // which is meaningful even before the first delivery is observed.
           if (!x.delivery_observed && !(x.transport_type === "SHIP" && x.required_per_turn != null))
             return `<span class="chip">${esc(t("supply_chain_wait_delivery"))}</span>`;
+          if (a.status === "discontinue_export") {
+            const message = a.reason === "domestic_demand_available"
+              ? t("supply_chain_export_stop_domestic")
+              : t("supply_chain_export_stop_surplus");
+            return `<span class="chip warn">${esc(message)}</span>`;
+          }
           if (a.status === "increase") return `<span class="chip warn">${esc(t("supply_chain_increase"))}</span>`;
           if (a.status === "decrease") return `<span class="chip warn">${esc(t("supply_chain_decrease"))}</span>`;
           if (a.status === "ok") return `<span class="chip ok">${esc(t("supply_chain_capacity_ok"))}</span>`;
