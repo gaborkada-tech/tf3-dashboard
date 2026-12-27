@@ -2193,7 +2193,7 @@ def api_supply_chain(q: dict) -> dict:
         ship_capacity_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
                                              FROM vehicle_model WHERE game_id=? AND carrier='WATER'
                                                AND (category IS NULL OR category <> 'placeholders')""", (gid,))
-        ship_year_row = one("SELECT year FROM snapshot WHERE snapshot_id=?", (vsid,))
+        ship_year_row = one("SELECT year FROM snapshot WHERE snapshot_id=?", (cargo_sid["sid"],))
         ship_game_year = int(ship_year_row.get("year") or 0) if ship_year_row else 0
         ship_year_seconds = GAME_YEAR_MS / 1000.0
         cargo_by_id = {int(r["cargo_id"]): r for r in cargo_rows}
