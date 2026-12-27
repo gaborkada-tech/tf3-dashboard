@@ -1143,11 +1143,15 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       } else {
         const headers = ["supply_chain_line", "supply_chain_source", "supply_chain_cargo", "supply_chain_target", "supply_chain_capacity", "supply_chain_required_turn", "supply_chain_adjustment", "supply_chain_suggested_consist"];
         freightTable.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${freight.map(x => {
-          const a = x.adjustment || {}, c = a.suggested_consist || {};
+          const a = x.adjustment || {}, c = a.suggested_consist || {}, ship = a.suggested_ship || {};
           const status = a.status === "increase" ? t("supply_chain_increase") : t("supply_chain_decrease");
-          const consist = c.status === "recommended"
-            ? `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
-            : "–";
+          const consist = x.transport_type === "SHIP"
+            ? (ship.status === "recommended"
+              ? `<b>${esc(ship.model_name || "–")}</b> × ${int(ship.ship_count)}<br><small class="muted">${int(ship.capacity_per_ship)} ${esc(x.cargo_name)} / ship · ${int(ship.total_capacity)} ${esc(x.cargo_name)} total · ${int(a.required_capacity ?? x.required_per_turn)} required</small>`
+              : "–")
+            : (c.status === "recommended"
+              ? `<b>${esc(c.locomotive.name || "–")}</b> + ${c.wagon_count} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
+              : "–");
           return `<tr><td>${esc(x.line_name || "–")} <small class="muted">#${x.line_id}</small> <button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${x.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button></td><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${num(x.actual_capacity || 0, 1)}</td><td class="num">${x.required_per_turn == null ? "–" : num(x.required_per_turn, 1)}</td><td><span class="tram-advice warn">${esc(status)}</span></td><td>${consist}</td></tr>`;
         }).join("")}</tbody>`;
         bindActions(freightTable);
