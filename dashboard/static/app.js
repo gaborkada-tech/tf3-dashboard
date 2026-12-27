@@ -3893,11 +3893,8 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     ], active, { defaultSort: "line_name", defaultAsc: true });
     const flat = [];
     chains.forEach(c => {
-      if (!c.candidates.length) {
-        if (active.some(x => x.source_id === c.source_id && Number(x.cargo_id) === Number(c.cargo_id))) return;
-        flat.push({ ...c, recommendation_mode: "Train", target_kind: "none", target_name: t("supply_chain_no_target"), priority: null, distance_m: null });
-        return;
-      }
+      // Do not list producer/cargo pairs that have no compatible receiver.
+      if (!c.candidates || !c.candidates.length) return;
       c.candidates.forEach(x => flat.push({ ...c, ...x, recommendation_mode: "Train" }));
     });
     // Merge ship suggestions into the same recommendation list as rail suggestions.
