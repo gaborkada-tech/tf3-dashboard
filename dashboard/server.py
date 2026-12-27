@@ -2190,6 +2190,12 @@ def api_supply_chain(q: dict) -> dict:
             lid = int(vehicle["line_id"])
             ship_vehicle_counts[lid] = ship_vehicle_counts.get(lid, 0) + 1
             ship_vehicle_capacity[lid] = ship_vehicle_capacity.get(lid, 0.0) + float(vehicle.get("capacity") or 0)
+        ship_capacity_model_rows = rows("""SELECT model_id, key, name, year_from, year_to, top_speed, capacities
+                                             FROM vehicle_model WHERE game_id=? AND carrier='WATER'
+                                               AND (category IS NULL OR category <> 'placeholders')""", (gid,))
+        ship_year_row = one("SELECT year FROM snapshot WHERE snapshot_id=?", (vsid,))
+        ship_game_year = int(ship_year_row.get("year") or 0) if ship_year_row else 0
+        ship_year_seconds = GAME_YEAR_MS / 1000.0
         cargo_by_id = {int(r["cargo_id"]): r for r in cargo_rows}
         cargo_keys = {int(r["cargo_id"]): str(r.get("key") or "").casefold()
                       for r in rows("SELECT cargo_id, key FROM cargo_type WHERE game_id=?", (gid,))}
@@ -2369,20 +2375,37 @@ def api_supply_chain(q: dict) -> dict:
                                     # per line round trip. A completed delivery alone
                                     # does not prove that the fleet can carry max output.
                                     "adjustment": (
-                                        {"status": (
-                                            "increase" if ship_vehicle_capacity.get(line_id, 0.0)
-                                            < (
-                                                float(producer.get("max_prod_year") or 0)
-                                                * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
-                                                / (GAME_YEAR_MS / 1000.0)
-                                            ) * 0.90 else
-                                            "decrease" if ship_vehicle_capacity.get(line_id, 0.0)
-                                            > (
-                                                float(producer.get("max_prod_year") or 0)
-                                                * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
-                                                / (GAME_YEAR_MS / 1000.0)
-                                            ) * 1.50 else "ok"
-                                        )}
+                                        (lambda required: {
+                                            "status": (
+                                                "increase" if ship_vehicle_capacity.get(line_id, 0.0) < required * 0.90 else
+                                                "decrease" if ship_vehicle_capacity.get(line_id, 0.0) > required * 1.50 else "ok"
+                                            ),
+                                            "required_capacity": round(required, 2),
+                                            "current_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
+                                            "suggested_ship": (
+                                                (lambda best: {
+                                                    "status": "recommended",
+                                                    "model_name": best[1].get("name") or best[1].get("key"),
+                                                    "model_key": best[1].get("key"),
+                                                    "ship_count": best[2],
+                                                    "capacity_per_ship": round(best[3], 2),
+                                                    "total_capacity": round(best[2] * best[3], 2),
+                                                } if best else None)(
+                                                    min((
+                                                        (max(1, int(math.ceil(required / cap))), model, max(1, int(math.ceil(required / cap))), cap)
+                                                        for model in ship_capacity_model_rows
+                                                        if (model.get("year_from") is None or int(model["year_from"]) <= ship_game_year)
+                                                        and (model.get("year_to") is None or int(model["year_to"]) >= ship_game_year)
+                                                        for caps in [json.loads(model.get("capacities") or "{}")]
+                                                        if isinstance(caps, dict)
+                                                        for cap in [float(caps.get(str(cargo_id)) or 0)]
+                                                        if cap > 0
+                                                    ), key=lambda x: (x[0], x[3], str(x[1].get("name") or "")), default=None)
+                                                )
+                                            )
+                                        })(float(producer.get("max_prod_year") or 0)
+                                           * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
+                                           / ship_year_seconds)
                                         if target.get("is_warehouse")
                                         and float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0) > 0
                                         else (
