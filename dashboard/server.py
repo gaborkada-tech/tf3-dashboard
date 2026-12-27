@@ -2383,60 +2383,54 @@ def api_supply_chain(q: dict) -> dict:
                                     # per line round trip. A completed delivery alone
                                     # does not prove that the fleet can carry max output.
                                     "adjustment": (
-                                        (lambda required: {
+                                        (lambda required: (lambda best: {
                                             "status": (
                                                 "increase" if (
                                                     ship_vehicle_capacity.get(line_id, 0.0)
                                                     / max(1, ship_vehicle_counts.get(line_id, 0))
                                                 ) < required * 0.90
-                                                and ship_vehicle_counts.get(line_id, 0) < max(
-                                                    1, int(math.ceil(required / max(
-                                                        (float(json.loads(model.get("capacities") or "{}").get(str(cargo_id)) or 0)
-                                                         for model in ship_capacity_model_rows
-                                                         if (model.get("year_from") is None or int(model["year_from"]) <= ship_game_year)
-                                                         and (model.get("year_to") is None or int(model["year_to"]) >= ship_game_year)
-                                                         for _caps in [json.loads(model.get("capacities") or "{}")]
-                                                         if isinstance(_caps, dict)
-                                                         for _cap in [float(_caps.get(str(cargo_id)) or 0)]
-                                                         if _cap > 0
-                                                        ), default=0.0)
-                                                    ))
-                                                ) else
-                                                "decrease" if (
-                                                    ship_vehicle_capacity.get(line_id, 0.0)
-                                                    / max(1, ship_vehicle_counts.get(line_id, 0))
-                                                ) > required * 1.50
-                                                and ship_vehicle_counts.get(line_id, 0) > 1 else "ok"
+                                                and best is not None
+                                                and best[2] > ship_vehicle_counts.get(line_id, 0)
+                                                else (
+                                                    "decrease" if (
+                                                        ship_vehicle_capacity.get(line_id, 0.0)
+                                                        / max(1, ship_vehicle_counts.get(line_id, 0))
+                                                    ) > required * 1.50
+                                                    and best is not None
+                                                    and best[2] < ship_vehicle_counts.get(line_id, 0)
+                                                    else "ok"
+                                                )
                                             ),
                                             "required_capacity": round(required, 2),
+                                            # required_capacity is cargo needed per departure;
+                                            # compare it with one ship's capacity, not the fleet sum.
                                             "current_capacity": round(
                                                 ship_vehicle_capacity.get(line_id, 0.0)
                                                 / max(1, ship_vehicle_counts.get(line_id, 0)), 2
                                             ),
                                             "current_fleet_capacity": round(ship_vehicle_capacity.get(line_id, 0.0), 2),
                                             "vehicle_count": ship_vehicle_counts.get(line_id, 0),
-                                            "suggested_ship": (
-                                                (lambda best: {
-                                                    "status": "recommended",
-                                                    "model_name": best[1].get("name") or best[1].get("key"),
-                                                    "model_key": best[1].get("key"),
-                                                    "ship_count": best[2],
-                                                    "capacity_per_ship": round(best[3], 2),
-                                                    "total_capacity": round(best[2] * best[3], 2),
-                                                } if best else None)(
-                                                    min((
-                                                        (max(1, int(math.ceil(required / cap))), model, max(1, int(math.ceil(required / cap))), cap)
-                                                        for model in ship_capacity_model_rows
-                                                        if (model.get("year_from") is None or int(model["year_from"]) <= ship_game_year)
-                                                        and (model.get("year_to") is None or int(model["year_to"]) >= ship_game_year)
-                                                        for caps in [json.loads(model.get("capacities") or "{}")]
-                                                        if isinstance(caps, dict)
-                                                        for cap in [float(caps.get(str(cargo_id)) or 0)]
-                                                        if cap > 0
-                                                    ), key=lambda x: (x[0], x[3], str(x[1].get("name") or "")), default=None)
-                                                )
-                                            )
-                                        })(float(producer.get("max_prod_year") or 0)
+                                            "suggested_ship": ({
+                                                "status": "recommended",
+                                                "model_name": best[1].get("name") or best[1].get("key"),
+                                                "model_key": best[1].get("key"),
+                                                "ship_count": best[2],
+                                                "capacity_per_ship": round(best[3], 2),
+                                                "total_capacity": round(best[2] * best[3], 2),
+                                            } if best else None),
+                                        })(
+                                            min((
+                                                (max(1, int(math.ceil(required / cap))), model,
+                                                 max(1, int(math.ceil(required / cap))), cap)
+                                                for model in ship_capacity_model_rows
+                                                if (model.get("year_from") is None or int(model["year_from"]) <= ship_game_year)
+                                                and (model.get("year_to") is None or int(model["year_to"]) >= ship_game_year)
+                                                for caps in [json.loads(model.get("capacities") or "{}")]
+                                                if isinstance(caps, dict)
+                                                for cap in [float(caps.get(str(cargo_id)) or 0)]
+                                                if cap > 0
+                                            ), key=lambda x: (x[0], x[3], str(x[1].get("name") or "")), default=None)
+                                        ))(float(producer.get("max_prod_year") or 0)
                                            * float(ship_line_meta.get(line_id, {}).get("max_frequency") or 0)
                                            / ship_year_seconds)
                                         if target.get("is_warehouse")
