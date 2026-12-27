@@ -8,6 +8,7 @@ local BATCH_SIZE = 4
 local function newState()
     return {
         phase = "waiting",
+        runVersion = 2,
         done = false,
         index = 1,
         total = 0,
@@ -28,6 +29,22 @@ local function update(_userParams, state, _dt)
     local s = state:get()
     if not s then
         s = newState()
+    end
+
+    -- Start a fresh verification run when upgrading from the earlier
+    -- counter-only version, whose "done" flag did not verify command results.
+    if s.runVersion ~= 2 then
+        s.phase = "waiting"
+        s.runVersion = 2
+        s.done = false
+        s.index = 1
+        s.total = 0
+        s.entities = nil
+        s.linesChanged = 0
+        s.stopsChanged = 0
+        s.alternativesRemoved = 0
+        s.failedLines = 0
+        s.pendingCommands = 0
     end
 
     -- Migrate state saved by earlier mod versions and recover missing counters.
