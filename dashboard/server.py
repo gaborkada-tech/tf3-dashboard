@@ -2654,7 +2654,15 @@ def api_supply_chain(q: dict) -> dict:
         port_mapped_producer_cargos = set()
 
         for (warehouse_id, cargo_id), port_source in port_sources.items():
-            if not port_source["producer_ids"] or port_source["x"] is None or port_source["y"] is None:
+            # A port warehouse can only dispatch cargo that is physically stored
+            # there now. Do not create a rail recommendation from upstream annual
+            # production when the port stock is empty.
+            try:
+                current_port_stock = max(0.0, float(port_source.get("stock") or 0))
+            except (TypeError, ValueError):
+                current_port_stock = 0.0
+            if (not port_source["producer_ids"] or port_source["x"] is None
+                    or port_source["y"] is None or current_port_stock <= 0):
                 continue
             port_mapped_producer_cargos.update(
                 (producer_id, cargo_id) for producer_id in port_source["producer_ids"])
@@ -2677,12 +2685,9 @@ def api_supply_chain(q: dict) -> dict:
                     float(candidate["target_y"]) - float(source["y"]))
                 try:
                     source_stock = max(0.0, float(source.get("stock") or 0))
-                    # A port warehouse is a buffer between the upstream producer and
-                    # the rail leg. Its current stock may be zero simply because the
-                    # cargo ship has not unloaded yet; use the linked annual production
-                    # as an available-supply estimate instead of suppressing the train.
-                    source_flow = max(0.0, float(source.get("max_prod_year") or 0))
-                    source_available = max(source_stock, source_flow)
+                    # Only cargo physically present in the port warehouse can be
+                    # loaded onto the train; upstream production is not port inventory.
+                    source_available = source_stock
                     target_stock = max(0.0, float(candidate.get("target_stock") or 0))
                     target_capacity = max(0.0, float(candidate.get("target_capacity") or 0))
                     target_free = max(0.0, target_capacity - target_stock)
