@@ -1617,11 +1617,21 @@ def api_supply_chain(q: dict) -> dict:
 
     cargo_names = {r["cargo_id"]: r["name"] for r in rows(
         "SELECT cargo_id, name FROM cargo_type WHERE game_id=?", (gid,))}
+    cargo_class_by_id = {}
+    for cargo_row in rows("SELECT cargo_id, cargo_classes FROM cargo_type WHERE game_id=?", (gid,)):
+        try:
+            cargo_class_by_id[int(cargo_row["cargo_id"])] = {
+                str(x).upper() for x in json.loads(cargo_row.get("cargo_classes") or "[]")
+                if str(x).strip()
+            }
+        except (TypeError, ValueError, AttributeError):
+            cargo_class_by_id[int(cargo_row["cargo_id"])] = set()
     # Build a catalogue of purchasable rail models for the current game year.
     year_row = one("SELECT year FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (gid,))
     game_year = year_row["year"] if year_row else None
     rail_models = rows("""SELECT model_id, key, name, carrier, category, year_from, year_to,
-                                 top_speed, load_speed, length, power, effort, weight_empty, capacity, capacities
+                                 top_speed, load_speed, length, power, effort, weight_empty, capacity, capacities,
+                                 cargo_classes, cargo_classes_excluded
                           FROM vehicle_model
                           WHERE game_id=? AND carrier='RAIL'
                             AND category IN ('train', 'waggon')""", (gid,))
@@ -1644,6 +1654,12 @@ def api_supply_chain(q: dict) -> dict:
                 model["_cargo_caps"] = {str(k): int(v) for k, v in caps.items() if int(v) > 0}
             except (TypeError, ValueError, AttributeError):
                 model["_cargo_caps"] = {}
+            for field, target in (("cargo_classes", "_cargo_classes"),
+                                  ("cargo_classes_excluded", "_cargo_classes_excluded")):
+                try:
+                    model[target] = {str(x).upper() for x in json.loads(model.get(field) or "[]") if str(x).strip()}
+                except (TypeError, ValueError, AttributeError):
+                    model[target] = set()
         eligible.append(model)
 
     locomotives = [m for m in eligible if m["category"] == "train"]
@@ -1665,9 +1681,20 @@ def api_supply_chain(q: dict) -> dict:
         # capacities describe the split when the wagon carries multiple cargo
         # types at once; for a single-cargo train, use the wagon's full capacity.
         compatible = []
+        cargo_classes = cargo_class_by_id.get(int(cargo_id), set())
         for model in wagons:
             cargo_capacity = int(model["_cargo_caps"].get(str(cargo_id), 0))
             if cargo_capacity <= 0:
+                continue
+            wagon_classes = model.get("_cargo_classes", set())
+            excluded_classes = model.get("_cargo_classes_excluded", set())
+            # Capacity only means the model can technically carry the cargo. Its
+            # specialization must also match the cargo type; UNIVERSAL wagons are
+            # accepted, while legacy models without class metadata remain eligible.
+            if cargo_classes and wagon_classes and "UNIVERSAL" not in wagon_classes:
+                if not cargo_classes.intersection(wagon_classes):
+                    continue
+            if cargo_classes and excluded_classes and cargo_classes.intersection(excluded_classes):
                 continue
             try:
                 total_capacity = int(model.get("capacity") or 0)
