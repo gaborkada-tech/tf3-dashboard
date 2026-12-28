@@ -1621,7 +1621,7 @@ def api_supply_chain(q: dict) -> dict:
     year_row = one("SELECT year FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (gid,))
     game_year = year_row["year"] if year_row else None
     rail_models = rows("""SELECT model_id, key, name, carrier, category, year_from, year_to,
-                                 top_speed, length, power, effort, weight_empty, capacity, capacities
+                                 top_speed, load_speed, length, power, effort, weight_empty, capacity, capacities
                           FROM vehicle_model
                           WHERE game_id=? AND carrier='RAIL'
                             AND category IN ('train', 'waggon')""", (gid,))
@@ -1682,9 +1682,25 @@ def api_supply_chain(q: dict) -> dict:
         # model's integer wagon count and choose the capacity that best matches
         # receiver demand. This can prefer two smaller wagons over one larger one
         # (e.g. 2 x 56 = 112 is closer to 121 than 1 x 92).
+        # Final speed is the primary criterion: discard every slower compatible wagon.
         fastest_speed = max(float(m.get("top_speed") or 0) for m in compatible)
         compatible = [m for m in compatible
                       if float(m.get("top_speed") or 0) == fastest_speed]
+
+        # Loading/unloading speed is secondary, and only breaks ties between
+        # wagons with the same top speed. If no value is available, retain the
+        # fastest wagons and let the existing capacity/length optimization decide.
+        known_load_speeds = [
+            float(m["load_speed"]) for m in compatible
+            if m.get("load_speed") is not None
+        ]
+        if known_load_speeds:
+            fastest_load_speed = max(known_load_speeds)
+            compatible = [
+                m for m in compatible
+                if m.get("load_speed") is not None
+                and float(m["load_speed"]) == fastest_load_speed
+            ]
 
         best = None
         for wagon_candidate in compatible:
@@ -1732,7 +1748,8 @@ def api_supply_chain(q: dict) -> dict:
                            "effort": engine["effort"]},
             "wagon": {"model_id": wagon["model_id"], "name": wagon["name"],
                       "key": wagon["key"], "length": wagon["length"],
-                      "top_speed": wagon["top_speed"], "capacity": wagon_capacity},
+                      "top_speed": wagon["top_speed"], "load_speed": wagon.get("load_speed"),
+                      "capacity": wagon_capacity},
             "wagon_count": count, "total_length": round(total_length, 2),
             "total_capacity": total_capacity,
             "target_demand": target_demand,
