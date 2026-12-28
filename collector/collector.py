@@ -212,6 +212,9 @@ class Store:
         ("vehicle", "icon_type", "TEXT"),
         ("vehicle", "model", "TEXT"),
         ("cargo_type", "key", "TEXT"),
+        ("cargo_type", "cargo_classes", "TEXT"),
+        ("vehicle_model", "cargo_classes", "TEXT"),
+        ("vehicle_model", "cargo_classes_excluded", "TEXT"),
         ("vehicle", "model_key", "TEXT"),
         ("vehicle", "parts", "TEXT"),
         ("line", "custom_filters", "INTEGER"),
@@ -550,14 +553,18 @@ class Store:
             if not isinstance(it, dict) or it.get("id") is None:
                 continue
             caps = normalize_capacities(it.get("capacities"))
+            cargo_classes = as_list(it.get("cargo_classes"))
+            cargo_classes_excluded = as_list(it.get("cargo_classes_excluded"))
             rows.append((gid, int(it["id"]), it.get("key"), it.get("name"), it.get("carrier"), it.get("category"), it.get("year_from"), it.get("year_to"),
                          it.get("top_speed"), it.get("length"), it.get("power"), it.get("effort"), it.get("engine"), it.get("weight_empty"), it.get("weight_payload"),
                          it.get("capacity"), json.dumps(caps, separators=(",", ":")) if caps else None,
+                         json.dumps(cargo_classes, separators=(",", ":")) if cargo_classes else None,
+                         json.dumps(cargo_classes_excluded, separators=(",", ":")) if cargo_classes_excluded else None,
                          it.get("load_speed"), it.get("lifespan"), it.get("price"), year, now))
         self.con.execute("DELETE FROM vehicle_model WHERE game_id=?", (gid,))
         self.con.executemany("""INSERT INTO vehicle_model(game_id, model_id, key, name, carrier, category, year_from, year_to, top_speed, length, power, effort,
-                                 engine, weight_empty, weight_payload, capacity, capacities, load_speed, lifespan, price, price_year, received_at)
-                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+                                 engine, weight_empty, weight_payload, capacity, capacities, cargo_classes, cargo_classes_excluded, load_speed, lifespan, price, price_year, received_at)
+                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         self.con.commit()
         return len(rows)
 
@@ -732,9 +739,13 @@ class Store:
             if isinstance(ct, dict) and ct.get("id") is not None:
                 # name = localized display name (follows the game language); key = language-neutral id
                 # from the resource file ("grain"), used by the dashboard for icons. Older mods don't send key.
-                self.con.execute("""INSERT INTO cargo_type(game_id, cargo_id, name, key) VALUES (?,?,?,?)
-                                    ON CONFLICT(game_id, cargo_id) DO UPDATE SET name=excluded.name, key=COALESCE(excluded.key, cargo_type.key)""",
-                                 (gid, ct["id"], ct.get("name"), ct.get("key")))
+                classes = as_list(ct.get("cargo_classes"))
+                self.con.execute("""INSERT INTO cargo_type(game_id, cargo_id, name, key, cargo_classes) VALUES (?,?,?,?,?)
+                                    ON CONFLICT(game_id, cargo_id) DO UPDATE SET name=excluded.name,
+                                    key=COALESCE(excluded.key, cargo_type.key),
+                                    cargo_classes=COALESCE(excluded.cargo_classes, cargo_type.cargo_classes)""",
+                                 (gid, ct["id"], ct.get("name"), ct.get("key"),
+                                  json.dumps(classes, separators=(",", ":")) if classes else None))
 
     def _alerts(self, sid: int, a: Any):
         if not isinstance(a, dict):
