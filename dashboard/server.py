@@ -1767,7 +1767,7 @@ def api_supply_chain(q: dict) -> dict:
                             AND ls.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_state x
                               JOIN snapshot sx USING(snapshot_id) WHERE x.line_id=l.line_id AND sx.game_id=l.game_id)
                           WHERE l.game_id=? AND l.gone IS NULL""", (gid,))
-    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.icon_type, v.model_key, v.capacity, v.capacities
+    active_vehicles = rows("""SELECT vs.line_id, v.vehicle_id, v.carrier, v.icon_type, v.model_key, v.parts, v.capacity, v.capacities
                               FROM vehicle_state vs JOIN vehicle v ON v.game_id=? AND v.vehicle_id=vs.vehicle_id
                               WHERE vs.snapshot_id=(SELECT MAX(x.snapshot_id) FROM vehicle_state x
                                 JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?)
@@ -1778,14 +1778,40 @@ def api_supply_chain(q: dict) -> dict:
             rail_vehicle_counts[vehicle["line_id"]] = rail_vehicle_counts.get(vehicle["line_id"], 0) + 1
     active_line_map = {line["line_id"]: line for line in active_lines if rail_vehicle_counts.get(line["line_id"], 0) > 0}
     active_line_ids = set(active_line_map)
-    # Physical per-trip capacity comes from the assigned rail vehicles, not line_capacity
-    # (which is a line-level throughput/capacity figure). For a single-cargo train, use
-    # each compatible wagon's full vehicle capacity; the per-cargo map is compatibility only.
+    # Vehicle-level capacity/cargo exports can be empty until the consist starts loading.
+    # Reconstruct the physical consist from its parts (locomotive + wagon model keys).
+    wagon_model_by_key = {
+        str(model.get("key") or ""): model for model in rail_models
+        if model.get("category") == "waggon"
+    }
     line_cargo_map: dict[int, dict[int, float]] = {}
     for vehicle in active_vehicles:
         lid = vehicle.get("line_id")
         if lid not in active_line_ids or str(vehicle.get("carrier") or "").upper() != "RAIL":
             continue
+        by_cargo = line_cargo_map.setdefault(lid, {})
+        parts = [part.strip() for part in str(vehicle.get("parts") or "").split(",") if part.strip()]
+        parts_found = False
+        for part in parts:
+            model = wagon_model_by_key.get(part)
+            if not model:
+                continue
+            try:
+                model_capacity = float(model.get("capacity") or 0)
+            except (TypeError, ValueError):
+                model_capacity = 0.0
+            for cargo_key, compatible_capacity in model.get("_cargo_caps", {}).items():
+                try:
+                    cargo_id = int(cargo_key)
+                    cargo_capacity = model_capacity if model_capacity > 0 else float(compatible_capacity)
+                except (TypeError, ValueError):
+                    continue
+                if cargo_capacity > 0:
+                    by_cargo[cargo_id] = by_cargo.get(cargo_id, 0.0) + cargo_capacity
+                    parts_found = True
+        if parts_found:
+            continue
+        # Backward-compatible fallback for vehicle exports without a usable parts list.
         try:
             vehicle_caps = json.loads(vehicle.get("capacities") or "{}")
         except (TypeError, ValueError):
@@ -1802,18 +1828,12 @@ def api_supply_chain(q: dict) -> dict:
                 continue
             if compatible_capacity > 0:
                 valid_caps[cargo_key] = compatible_capacity
-        if valid_caps:
-            for cargo_key in valid_caps:
-                by_cargo = line_cargo_map.setdefault(lid, {})
-                by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (
-                    vehicle_capacity if vehicle_capacity > 0 else valid_caps[cargo_key])
+        for cargo_key, compatible_capacity in valid_caps.items():
+            by_cargo[cargo_key] = by_cargo.get(cargo_key, 0.0) + (
+                vehicle_capacity if vehicle_capacity > 0 else compatible_capacity)
         if vehicle_capacity > 0:
-            # Keep the exported whole-consist capacity as a fallback. The route has
-            # already been matched by source, receiver and cargo; this also covers
-            # stale/incomplete per-cargo maps in older vehicle exports.
-            by_cargo = line_cargo_map.setdefault(lid, {})
             by_cargo[-1] = by_cargo.get(-1, 0.0) + vehicle_capacity
-    line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name AS stop_name,
+    line_stops = rows("""SELECT ls.line_id, ls.stop_index, ls.name AS stop_name, ls.no_load,
                                 s.name AS station_name, s.town_id, s.catch
                          FROM line_stop ls JOIN station s ON s.game_id=?
                            AND (s.station_group=ls.station_group OR s.station_id=ls.station)
@@ -1831,8 +1851,14 @@ def api_supply_chain(q: dict) -> dict:
                     stock_ids.add(int(item["stock_list"]))
                 except (TypeError, ValueError):
                     pass
+        try:
+            no_load = json.loads(stop.get("no_load") or "[]")
+            no_load = {int(x) for x in no_load} if isinstance(no_load, list) else set()
+        except (TypeError, ValueError):
+            no_load = None
         stops_by_line.setdefault(stop["line_id"], []).append({
             "stop_index": stop["stop_index"], "town_id": stop.get("town_id"), "stock_ids": stock_ids,
+            "no_load": no_load,
             "station_name": stop.get("station_name") or "", "stop_name": stop.get("stop_name") or ""})
     industry_stock = {r["industry_id"]: r.get("stock_list") for r in rows(
         "SELECT industry_id, stock_list FROM industry WHERE game_id=?", (gid,))}
@@ -1856,6 +1882,34 @@ def api_supply_chain(q: dict) -> dict:
             or (source_name_norm and source_name_norm in
                 (st["station_name"] + " " + st["stop_name"]).casefold())
         ]
+
+    def line_allows_source_cargo(line_id: int, source_id: int, cargo_id: int,
+                                 source_name: str | None = None) -> bool:
+        """Use the pickup stop's no_load list as the authoritative cargo filter.
+
+        This works before the train has loaded anything, when vehicle_state.cargo and
+        the exported vehicle-level capacities can still be empty.
+        """
+        positions = set(source_stop_positions(line_id, source_id, source_name))
+        if not positions:
+            return False
+        source_stops = [st for st in stops_by_line.get(line_id, [])
+                        if st["stop_index"] in positions]
+        if not source_stops:
+            return False
+        # An empty no_load list means all cargo types are allowed at that stop.
+        # If the field is absent/unparseable, fall back to model compatibility.
+        for stop in source_stops:
+            blocked = stop.get("no_load")
+            if blocked is None:
+                continue
+            if int(cargo_id) not in blocked:
+                return True
+        if any(st.get("no_load") is None for st in source_stops):
+            compatible = line_cargo_map.get(line_id, {})
+            cargo_keys = {key for key in compatible if key >= 0}
+            return not cargo_keys or int(cargo_id) in cargo_keys
+        return False
 
     def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
         stops = stops_by_line.get(line_id, [])
@@ -2180,11 +2234,7 @@ def api_supply_chain(q: dict) -> dict:
             # This includes newly started trains already travelling to collect the cargo.
             reserved_line_ids = {
                 int(line_id) for line_id in active_line_ids
-                if (
-                    not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
-                    or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
-                )
-                and source_stop_positions(line_id, industry_id)
+                if line_allows_source_cargo(line_id, industry_id, int(cargo_id))
             }
             reserved_source_stock = sum(
                 max(0.0, float(
@@ -2800,11 +2850,7 @@ def api_supply_chain(q: dict) -> dict:
             # of whether their destination matches a currently generated candidate.
             reserved_line_ids = {
                 int(line_id) for line_id in active_line_ids
-                if (
-                    not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
-                    or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
-                )
-                and source_stop_positions(line_id, warehouse_id, source.get("name"))
+                if line_allows_source_cargo(line_id, warehouse_id, int(cargo_id), source.get("name"))
             }
             reserved_source_stock = sum(
                 max(0.0, float(
