@@ -1780,10 +1780,19 @@ def api_supply_chain(q: dict) -> dict:
     active_line_ids = set(active_line_map)
     # Vehicle-level capacity/cargo exports can be empty until the consist starts loading.
     # Reconstruct the physical consist from its parts (locomotive + wagon model keys).
-    wagon_model_by_key = {
-        str(model.get("key") or ""): model for model in rail_models
-        if model.get("category") == "waggon"
-    }
+    active_wagon_models = rows("""SELECT key, capacity, capacities
+                                    FROM vehicle_model
+                                    WHERE game_id=? AND carrier='RAIL' AND category='waggon'""", (gid,))
+    wagon_model_by_key = {}
+    for model in active_wagon_models:
+        try:
+            model_caps = json.loads(model.get("capacities") or "{}")
+            model["_cargo_caps"] = {
+                str(k): int(v) for k, v in model_caps.items() if int(v) > 0
+            } if isinstance(model_caps, dict) else {}
+        except (TypeError, ValueError, AttributeError):
+            model["_cargo_caps"] = {}
+        wagon_model_by_key[str(model.get("key") or "")] = model
     line_cargo_map: dict[int, dict[int, float]] = {}
     for vehicle in active_vehicles:
         lid = vehicle.get("line_id")
