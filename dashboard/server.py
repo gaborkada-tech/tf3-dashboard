@@ -1839,8 +1839,8 @@ def api_supply_chain(q: dict) -> dict:
     active_routes = []
     assigned_candidate_keys = set()
 
-    def line_serves_source(line_id: int, source_id: int, source_name: str | None = None) -> bool:
-        """Return whether an active line has a stop at this physical pickup source."""
+    def source_stop_positions(line_id: int, source_id: int, source_name: str | None = None) -> list[int]:
+        """Return stop indices matching this physical pickup source."""
         stops = stops_by_line.get(line_id, [])
         source_stock = industry_stock.get(source_id)
         try:
@@ -1850,26 +1850,16 @@ def api_supply_chain(q: dict) -> dict:
         if source_name is None:
             source_name = next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or ""
         source_name_norm = str(source_name or "").casefold().strip()
-        return any(
-            (source_stock is not None and source_stock in st["stock_ids"])
+        return [
+            st["stop_index"] for st in stops
+            if (source_stock is not None and source_stock in st["stock_ids"])
             or (source_name_norm and source_name_norm in
                 (st["station_name"] + " " + st["stop_name"]).casefold())
-            for st in stops
-        )
+        ]
 
     def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
         stops = stops_by_line.get(line_id, [])
-        source_positions = [
-            st["stop_index"] for st in stops
-            if line_serves_source(line_id, source_id)
-            and (
-                (industry_stock.get(source_id) is not None
-                 and int(industry_stock[source_id]) in st["stock_ids"])
-                or (str(next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or "").casefold().strip()
-                    and str(next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or "").casefold().strip()
-                    in (st["station_name"] + " " + st["stop_name"]).casefold())
-            )
-        ]
+        source_positions = source_stop_positions(line_id, source_id)
         if not source_positions:
             return False
         if candidate.get("target_kind") == "town":
@@ -2194,7 +2184,7 @@ def api_supply_chain(q: dict) -> dict:
                     not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
                     or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
                 )
-                and line_serves_source(line_id, industry_id)
+                and source_stop_positions(line_id, industry_id)
             }
             reserved_source_stock = sum(
                 max(0.0, float(
@@ -2814,7 +2804,7 @@ def api_supply_chain(q: dict) -> dict:
                     not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
                     or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
                 )
-                and line_serves_source(line_id, warehouse_id, source.get("name"))
+                and source_stop_positions(line_id, warehouse_id, source.get("name"))
             }
             reserved_source_stock = sum(
                 max(0.0, float(
