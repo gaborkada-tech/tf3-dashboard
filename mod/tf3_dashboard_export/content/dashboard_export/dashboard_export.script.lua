@@ -1961,7 +1961,21 @@ local function slowJobStart(player, names, keys, seqNow)
 	local slow = { errors = {} }
 	section(slow, "company", collectCompany)
 	slow.cargo_types = {}
-	for id, n in pairs(names) do slow.cargo_types[#slow.cargo_types + 1] = { id = id, name = n, key = keys[id] } end
+	for id, n in pairs(names) do
+		local classes = {}
+		pcall(function()
+			local ct = api.res.cargoTypeRep.get(id)
+			for _, className in ipairs(arr(ct and ct.cargoClasses or {})) do
+				classes[tostring(className)] = true
+			end
+		end)
+		local classList = {}
+		for className in pairs(classes) do classList[#classList + 1] = className end
+		table.sort(classList)
+		slow.cargo_types[#slow.cargo_types + 1] = {
+			id = id, name = n, key = keys[id], cargo_classes = classList
+		}
+	end
 	-- the collector detects a new cycle by a change of slow_seq: keep it strictly increasing even if no fast
 	-- snapshot was written between two cycles
 	if slowCache and slowCache.collected_seq and seqNow <= slowCache.collected_seq then seqNow = slowCache.collected_seq + 1 end
