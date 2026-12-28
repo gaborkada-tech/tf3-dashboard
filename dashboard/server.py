@@ -2096,9 +2096,19 @@ def api_supply_chain(q: dict) -> dict:
                             if initial_load > 0 else
                             {"status": "unavailable", "reason": "no_transferable_stock"})
                 else:
-                    # City-bound consists retain the existing demand-based sizing.
-                    candidate["initial_load"] = candidate.get("target_demand")
-                    candidate["train_consist"] = recommend_consist(cargo_id, candidate.get("target_demand"))
+                    # City-bound trains also need enough cargo physically available
+                    # at the producer to fill at least one wagon.
+                    try:
+                        source_stock = max(0.0, float(output.get("stock") or 0))
+                        target_demand = max(0.0, float(candidate.get("target_demand") or 0))
+                        initial_load = min(source_stock, target_demand)
+                    except (TypeError, ValueError):
+                        initial_load = 0.0
+                    candidate["initial_load"] = round(initial_load, 2)
+                    candidate["train_consist"] = (
+                        recommend_consist(cargo_id, initial_load)
+                        if initial_load > 0 else
+                        {"status": "unavailable", "reason": "no_transferable_stock"})
             candidates.sort(key=lambda c: (c["distance_m"], c["target_kind"], c["target_name"] or ""))
 
             # Identify assigned routes before allocating the producer's remaining output.
@@ -2171,6 +2181,9 @@ def api_supply_chain(q: dict) -> dict:
                 if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"])
                    not in assigned_candidate_keys
                 and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+                and candidate.get("train_consist", {}).get("status") == "recommended"
+                and float(candidate.get("initial_load") or 0) >=
+                    float(candidate.get("train_consist", {}).get("wagon", {}).get("capacity") or float("inf"))
                 and not (candidate.get("is_export_hub") and has_unserved_domestic)
             ]
             # Even after domestic routes are active, keep export below every
@@ -2725,6 +2738,9 @@ def api_supply_chain(q: dict) -> dict:
                 if (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"])
                    not in assigned_candidate_keys
                 and max(0.0, float(candidate.get("target_demand") or 0)) > 0
+                and candidate.get("train_consist", {}).get("status") == "recommended"
+                and float(candidate.get("initial_load") or 0) >=
+                    float(candidate.get("train_consist", {}).get("wagon", {}).get("capacity") or float("inf"))
             ]
             for rank, candidate in enumerate(candidates, 1):
                 candidate["priority"] = rank
