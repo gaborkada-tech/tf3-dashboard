@@ -2164,6 +2164,49 @@ def api_supply_chain(q: dict) -> dict:
                 reserved_source_flow += max(0.0, float(route.get("annual_flow") or 0))
                 assigned_candidate_keys.add((industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]))
 
+            # Reserve one full consist capacity per active source/cargo line.
+            # This prevents the same physical stock from being recommended to
+            # another train while an existing train is already assigned to collect it.
+            reserved_line_ids = {int(line["line_id"]) for _, line in matched}
+            reserved_source_stock = sum(
+                max(0.0, float(
+                    line_cargo_map.get(line_id, {}).get(
+                        int(cargo_id), line_cargo_map.get(line_id, {}).get(-1, 0)
+                    ) or 0
+                ))
+                for line_id in reserved_line_ids
+            )
+            available_source_stock = max(
+                0.0, float(output.get("stock") or 0) - reserved_source_stock
+            )
+            for candidate in candidates:
+                if (industry_id, int(cargo_id), candidate["target_kind"], candidate["target_id"]) in assigned_candidate_keys:
+                    continue
+                try:
+                    if candidate["target_kind"] == "industry":
+                        target_stock = max(0.0, float(candidate.get("target_stock") or 0))
+                        target_capacity = max(0.0, float(candidate.get("target_capacity") or 0))
+                        target_free = max(0.0, target_capacity - target_stock)
+                        target_limit = (
+                            max(0.0, float(candidate.get("target_demand") or 0))
+                            if candidate.get("is_export_hub") or candidate.get("is_booster_need")
+                            else target_free
+                        )
+                        initial_load = min(available_source_stock, target_free, target_limit)
+                    else:
+                        initial_load = min(
+                            available_source_stock,
+                            max(0.0, float(candidate.get("target_demand") or 0))
+                        )
+                except (TypeError, ValueError):
+                    initial_load = 0.0
+                candidate["initial_load"] = round(initial_load, 2)
+                candidate["train_consist"] = (
+                    recommend_consist(cargo_id, initial_load)
+                    if initial_load > 0 else
+                    {"status": "unavailable", "reason": "no_transferable_stock"}
+                )
+
             # Export is strictly the last-resort outlet: do not even show a
             # new Export Hub recommendation while any domestic receiver for this
             # producer/cargo still lacks an active route. Booster receivers count
@@ -2733,6 +2776,35 @@ def api_supply_chain(q: dict) -> dict:
                 }, candidate, line))
                 assigned_candidate_keys.add((
                     warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"]))
+            # Existing rail lines reserve their full cargo capacity at this
+            # warehouse for the next pickup cycle, even while the train is away.
+            reserved_line_ids = {int(line["line_id"]) for _, line in matched}
+            reserved_source_stock = sum(
+                max(0.0, float(
+                    line_cargo_map.get(line_id, {}).get(
+                        int(cargo_id), line_cargo_map.get(line_id, {}).get(-1, 0)
+                    ) or 0
+                ))
+                for line_id in reserved_line_ids
+            )
+            available_source_stock = max(0.0, current_port_stock - reserved_source_stock)
+            for candidate in candidates:
+                if (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"]) in assigned_candidate_keys:
+                    continue
+                try:
+                    target_stock = max(0.0, float(candidate.get("target_stock") or 0))
+                    target_capacity = max(0.0, float(candidate.get("target_capacity") or 0))
+                    target_free = max(0.0, target_capacity - target_stock)
+                    target_demand = max(0.0, float(candidate.get("target_demand") or 0))
+                    initial_load = min(available_source_stock, target_free, target_demand)
+                except (TypeError, ValueError):
+                    initial_load = 0.0
+                candidate["initial_load"] = round(initial_load, 2)
+                candidate["train_consist"] = (
+                    recommend_consist(cargo_id, initial_load)
+                    if initial_load > 0 else
+                    {"status": "unavailable", "reason": "no_transferable_stock"}
+                )
             candidates = [
                 candidate for candidate in candidates
                 if (warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"])
