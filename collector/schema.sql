@@ -157,6 +157,8 @@ CREATE TABLE IF NOT EXISTS vehicle_model (
     weight_payload REAL,                         -- kg
     capacity       INTEGER,                      -- total over the compartments
     capacities     TEXT,                         -- JSON {"<cargo id>": capacity}
+    cargo_classes  TEXT,                         -- JSON array of included cargo classes (e.g. ["BULK"])
+    cargo_classes_excluded TEXT,                 -- JSON array of excluded cargo classes
     load_speed     REAL,
     lifespan       INTEGER,                      -- game days
     price          INTEGER,                      -- at price_year
@@ -170,6 +172,7 @@ CREATE TABLE IF NOT EXISTS cargo_type (
     cargo_id  INTEGER NOT NULL,
     name      TEXT,                                -- localized display name (game language)
     key       TEXT,                                -- language-neutral key from the resource file ("grain")
+    cargo_classes TEXT,                            -- JSON array of game-defined cargo classes
     PRIMARY KEY (game_id, cargo_id)
 );
 
