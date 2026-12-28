@@ -703,6 +703,12 @@ local function catalogueItem(id, resName)
 	-- Load configurations are alternatives within a compartment. For each cargo type,
 	-- take the largest matching configuration in that compartment, then sum across compartments.
 	local caps, total = {}, 0
+	-- Export the cargo classes declared by each compartment/load configuration as well as
+	-- cargo compatibility. Compatibility alone is not enough to identify a wagon's
+	-- specialization: e.g. an open bulk wagon may accept bricks but is penalized at a
+	-- general-cargo platform. Keep both included and excluded classes for accurate filtering.
+	local cargoClasses, excludedCargoClasses = {}, {}
+	local cargoClassSeen, excludedCargoClassSeen = {}, {}
 	-- Temporary, targeted diagnostics for model 4997: preserve the game's raw
 	-- compartment/load-config cargo type sets so in-game compatibility can be checked.
 	local capacityDebug = num(id) == 4997 and { compartments = {} } or nil
@@ -739,6 +745,17 @@ local function catalogueItem(id, resName)
 					compartmentCaps[k] = math.max(compartmentCaps[k] or 0, c)
 				end
 			end
+			if ce and ce.cargoTypeSet then
+				local set = ce.cargoTypeSet
+				for _, className in ipairs(arr(set.cargoClassesIncluded or {})) do
+					local class = tostring(className)
+					if not cargoClassSeen[class] then cargoClassSeen[class] = true; cargoClasses[#cargoClasses + 1] = class end
+				end
+				for _, className in ipairs(arr(set.cargoClassesExcluded or {})) do
+					local class = tostring(className)
+					if not excludedCargoClassSeen[class] then excludedCargoClassSeen[class] = true; excludedCargoClasses[#excludedCargoClasses + 1] = class end
+				end
+			end
 			if debugComp then
 				local debugConfig = { index = loadConfigIndex, capacity = c }
 				local set = ce and ce.cargoTypeSet
@@ -771,6 +788,8 @@ local function catalogueItem(id, resName)
 		if debugComp then capacityDebug.compartments[#capacityDebug.compartments + 1] = debugComp end
 	end
 	if total > 0 then it.capacity = total; it.capacities = caps end
+	if #cargoClasses > 0 then it.cargo_classes = cargoClasses end
+	if #excludedCargoClasses > 0 then it.cargo_classes_excluded = excludedCargoClasses end
 	if capacityDebug then it.capacity_debug = capacityDebug end
 	it.load_speed = num(tv.loadSpeed)
 	-- price at the current year: the engine's own figure for a new part of this model
