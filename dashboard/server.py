@@ -1839,19 +1839,37 @@ def api_supply_chain(q: dict) -> dict:
     active_routes = []
     assigned_candidate_keys = set()
 
-    def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
+    def line_serves_source(line_id: int, source_id: int, source_name: str | None = None) -> bool:
+        """Return whether an active line has a stop at this physical pickup source."""
         stops = stops_by_line.get(line_id, [])
         source_stock = industry_stock.get(source_id)
         try:
             source_stock = int(source_stock) if source_stock is not None else None
         except (TypeError, ValueError):
             source_stock = None
-        source_name = next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or ""
-        source_name_norm = source_name.casefold().strip()
-        source_positions = [st["stop_index"] for st in stops
-                            if (source_stock is not None and source_stock in st["stock_ids"])
-                            or (source_name_norm and source_name_norm in
-                                (st["station_name"] + " " + st["stop_name"]).casefold())]
+        if source_name is None:
+            source_name = next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or ""
+        source_name_norm = str(source_name or "").casefold().strip()
+        return any(
+            (source_stock is not None and source_stock in st["stock_ids"])
+            or (source_name_norm and source_name_norm in
+                (st["station_name"] + " " + st["stop_name"]).casefold())
+            for st in stops
+        )
+
+    def line_serves_candidate(line_id: int, source_id: int, candidate: dict) -> bool:
+        stops = stops_by_line.get(line_id, [])
+        source_positions = [
+            st["stop_index"] for st in stops
+            if line_serves_source(line_id, source_id)
+            and (
+                (industry_stock.get(source_id) is not None
+                 and int(industry_stock[source_id]) in st["stock_ids"])
+                or (str(next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or "").casefold().strip()
+                    and str(next((r["name"] for r in cargo_rows if r["industry_id"] == source_id), "") or "").casefold().strip()
+                    in (st["station_name"] + " " + st["stop_name"]).casefold())
+            )
+        ]
         if not source_positions:
             return False
         if candidate.get("target_kind") == "town":
@@ -2167,7 +2185,17 @@ def api_supply_chain(q: dict) -> dict:
             # Reserve one full consist capacity per active source/cargo line.
             # This prevents the same physical stock from being recommended to
             # another train while an existing train is already assigned to collect it.
-            reserved_line_ids = {int(line["line_id"]) for _, line in matched}
+            # Reserve every active compatible rail line that calls at this producer,
+            # even if its destination is not among the current recommendation candidates.
+            # This includes newly started trains already travelling to collect the cargo.
+            reserved_line_ids = {
+                int(line_id) for line_id in active_line_ids
+                if (
+                    not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
+                    or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
+                )
+                and line_serves_source(line_id, industry_id)
+            }
             reserved_source_stock = sum(
                 max(0.0, float(
                     line_cargo_map.get(line_id, {}).get(
@@ -2778,7 +2806,16 @@ def api_supply_chain(q: dict) -> dict:
                     warehouse_id, cargo_id, candidate["target_kind"], candidate["target_id"]))
             # Existing rail lines reserve their full cargo capacity at this
             # warehouse for the next pickup cycle, even while the train is away.
-            reserved_line_ids = {int(line["line_id"]) for _, line in matched}
+            # Reserve compatible rail lines stopping at this warehouse, regardless
+            # of whether their destination matches a currently generated candidate.
+            reserved_line_ids = {
+                int(line_id) for line_id in active_line_ids
+                if (
+                    not {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
+                    or int(cargo_id) in {key for key in line_cargo_map.get(line_id, {}) if key >= 0}
+                )
+                and line_serves_source(line_id, warehouse_id, source.get("name"))
+            }
             reserved_source_stock = sum(
                 max(0.0, float(
                     line_cargo_map.get(line_id, {}).get(
