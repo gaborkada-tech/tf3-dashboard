@@ -469,7 +469,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
     $$("button.act", root).forEach(b => b.addEventListener("click", async e => {
       e.stopPropagation(); const id = +b.dataset.veh; const n = b.dataset.cmd;
       if (b.dataset.confirm && !(await modal.confirm(b.dataset.confirm, { danger: true, ok: b.textContent.trim() }))) return;
-      const args = n.startsWith("vehicle_") || n === "horn" ? { vehicle: id } : (n === "open_line_manager" || n.startsWith("line_")) ? { line: id } : { entity: id };
+      const args = n === "vehicle_buy" ? { line: +b.dataset.line } : n.startsWith("vehicle_") || n === "horn" ? { vehicle: id } : (n === "open_line_manager" || n.startsWith("line_")) ? { line: id } : { entity: id };
       if (n === "horn" && b.dataset.line) { args.line = +b.dataset.line; delete args.vehicle; }
       sendCmd(n, args, b);
     }));
@@ -1158,6 +1158,9 @@ const rgbLit = (r, g, b, minY = 0.42) => {
             ) : []),
             ...(l.buy_count > 0 ? [`${esc(l.suggested_vehicle || "Új vonatpár")} ×${int(l.buy_count)}`] : [])
           ].join(" ") || "–"
+      const buyButton = (l.vehicle_type === "TRAM" || l.vehicle_type === "BUS") && l.buy_count > 0 && l.vehicle_count > 0
+        ? `<button class="btn iconbtn act" data-cmd="vehicle_buy" data-veh="${l.line_id}" data-line="${l.line_id}" title="${esc(t("tram_buy"))}">${esc(t("tram_buy"))}</button>`
+        : "";
         : (l.sell_vehicle_ids?.length
           ? l.sell_vehicle_ids.map((id, i) => {
               const name = l.sell_vehicles?.[i] || ("#" + id);
@@ -1178,7 +1181,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         ? `${t("tram_ship_stock_tip")} ${t("tram_ship_production")}: ${int(l.produced_year || 0)}/year; ${t("tram_ship_shipped")}: ${int(l.shipped_year || 0)}/year; ${t("tram_ship_history")}: ${int(l.stock_history_days || 0)} days.`
         : "";
       const manageLine = `<button class="btn iconbtn act" data-cmd="open_line_manager" data-veh="${l.line_id}" title="${esc(t("act_manage_line"))}">${ico("configure_line", "sm")}</button>`;
-      return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
+      return `<tr><td>${esc(l.town_name || "–")}</td><td><span>${esc(l.line_name)}</span> ${manageLine}</td><td><span class="tram-advice ${adviceClass}"${adviceTitle}>${esc(label)}</span></td><td>${actionNames} ${buyButton}</td><td class="num" title="${esc(typeLabel)}">${int(l.vehicle_count ?? l.tram_count)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.in_depot || 0)}</td><td class="num">${l.vehicle_type === "TRAIN" ? "–" : int(l.empty_moving)}</td><td>${esc(l.stop_name || "–")}</td><td class="num" title="${esc(stockTitle)}">${stockCell}</td><td class="num">${l.capacity == null ? "–" : int(l.capacity)}</td><td>${esc(l.suggested_vehicle || "–")}</td></tr>`;
     }).join("")}</tbody>`;
     bindActions(table);
 
