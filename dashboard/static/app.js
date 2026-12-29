@@ -1085,7 +1085,11 @@ const rgbLit = (r, g, b, minY = 0.42) => {
   async function renderVehicleNeeds() {
     const d = await api("/api/vehicle_needs");
     const lines = d.lines || [];
-    const freight = d.freight_adjustments || [];
+    // Ship capacity recommendations are actionable only after the first
+    // cargo delivery has been observed. Keep rail adjustments unchanged.
+    const freight = (d.freight_adjustments || []).filter(x =>
+      x.transport_type !== "SHIP" || x.delivery_observed === true
+    );
 
     const table = $("#tram-needs-table");
     if (!lines.length) {
