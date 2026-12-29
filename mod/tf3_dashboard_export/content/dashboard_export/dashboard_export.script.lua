@@ -3268,6 +3268,10 @@ local function buyVehicleForLine(args)
 	for _, oldPart in ipairs(arr(sourceTv.transportVehicleConfig.vehicles)) do
 		local p = oldPart.part
 		local freshPart = vehicleUtil.makePart(p.modelId, not p.reversed, p.color)
+		-- makePart rebuilds compartment2loadConfig, but the engine also requires
+		-- one autoLoadConfig entry per compartment. Preserve the source part's
+		-- matching per-compartment auto-load settings.
+		freshPart.autoLoadConfig = oldPart.autoLoadConfig
 		freshParts[#freshParts + 1] = freshPart
 	end
 	if #freshParts == 0 then error("source vehicle has an empty consist") end
