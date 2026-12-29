@@ -832,4 +832,5 @@ table.kv.boosters .bar.ok > i { background: var(--ok, #3fb950); }
 
 
 /* Keep freight capacity adjustments prominent without letting the table dominate Vehicle needs. */
-#tab-vehicle-needs [data-panel="freight-adjustments"] { max-height: 160px; overflow: auto; }
+#tab-vehicle-needs [data-panel="freight-adjustments"],
+#tab-vehicle-needs [data-panel="supply-chain-first-recommendation"] { max-height: 160px; overflow: auto; }
