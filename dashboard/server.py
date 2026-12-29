@@ -680,12 +680,59 @@ def api_vehicle_needs(q: dict) -> dict:
         int(r["vehicle_id"]): int(r["purchase_time"])
         for r in current_bus_rows if r.get("purchase_time") is not None
     }
+    current_ship_rows = rows("""SELECT vs.vehicle_id,vs.line_id,v.purchase_time
+                                FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                                  AND (upper(v.carrier) IN ('WATER','SHIP') OR lower(COALESCE(v.icon_type,''))='ship')""",
+                             (gid,vsid))
+    current_ship_lines = {int(r["vehicle_id"]): int(r["line_id"]) for r in current_ship_rows}
+    ship_purchase_times = {
+        int(r["vehicle_id"]): int(r["purchase_time"])
+        for r in current_ship_rows if r.get("purchase_time") is not None
+    }
     current_game_time_row = one("SELECT game_time_ms FROM snapshot WHERE snapshot_id=?", (vsid,))
     current_game_time_ms = int(current_game_time_row["game_time_ms"]) if current_game_time_row and current_game_time_row.get("game_time_ms") is not None else None
 
     # Passenger cargo has the language-neutral key "passengers".
-    passenger_ids = {r["cargo_id"] for r in rows(
+    passenger_ids = {int(r["cargo_id"]) for r in rows(
         "SELECT cargo_id FROM cargo_type WHERE game_id=? AND lower(COALESCE(key,''))='passengers'", (gid,))}
+    # Add passenger ships to the same fleet-advice pipeline as buses. Exclude cargo
+    # ship lines even when they also have a passenger-capable vehicle model.
+    if passenger_ids:
+        passenger_placeholders = ",".join("?" for _ in passenger_ids)
+        passenger_ship_fleet = rows(f"""WITH latest_capacity AS (
+                                      SELECT lc.line_id, lc.cargo_id
+                                      FROM line_capacity lc JOIN snapshot sx USING(snapshot_id)
+                                      WHERE sx.game_id=? AND lc.snapshot_id=(
+                                        SELECT MAX(x.snapshot_id) FROM line_capacity x
+                                        JOIN snapshot sy USING(snapshot_id)
+                                        WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)
+                                    ), ship_rows AS (
+                                      SELECT vs.line_id,
+                                             COALESCE(NULLIF(v.capacity,0),NULLIF(vm.capacity,0),0) AS capacity,
+                                             vs.load,vs.state,vs.speed_ms
+                                      FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                      LEFT JOIN vehicle_model vm ON vm.game_id=v.game_id AND vm.key=v.model_key
+                                      WHERE v.game_id=? AND vs.snapshot_id=? AND vs.line_id IS NOT NULL
+                                        AND (upper(v.carrier) IN ('WATER','SHIP') OR lower(COALESCE(v.icon_type,''))='ship')
+                                        AND EXISTS (SELECT 1 FROM latest_capacity lc
+                                                    WHERE lc.line_id=vs.line_id AND lc.cargo_id IN ({passenger_placeholders}))
+                                        AND NOT EXISTS (SELECT 1 FROM latest_capacity lc
+                                                        WHERE lc.line_id=vs.line_id AND lc.cargo_id NOT IN ({passenger_placeholders}))
+                                    )
+                                    SELECT line_id,'SHIP' AS vehicle_type,COUNT(*) AS vehicle_count,
+                                           SUM(CASE WHEN COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_count,
+                                           SUM(CASE WHEN state='EN_ROUTE' AND COALESCE(speed_ms,0)>0
+                                                     AND COALESCE(load,0)=0 THEN 1 ELSE 0 END) AS empty_moving,
+                                           SUM(CASE WHEN state='IN_DEPOT' THEN 1 ELSE 0 END) AS in_depot,
+                                           MAX(capacity) AS largest_capacity,
+                                           SUM(capacity) AS total_capacity,
+                                           SUM(MAX(0,capacity-COALESCE(load,0))) AS total_free_capacity
+                                    FROM ship_rows GROUP BY line_id""",
+                                   (gid,gid,vsid,*sorted(passenger_ids),*sorted(passenger_ids)))
+        for ship in passenger_ship_fleet:
+            fleet_by_line[(int(ship["line_id"]),"SHIP")] = ship
+
     # Passenger demand must be line-specific. station_state.waiting is the total for the
     # whole station, so using it makes every line calling there see the same demand.
     # line_stop.waiting is exported per line and stop; it is refreshed on the slow
@@ -736,7 +783,7 @@ def api_vehicle_needs(q: dict) -> dict:
     for (line_id, vehicle_type), v in fleet_by_line.items():
         line_stops = stop_by_line.get(line_id, [])
         # Trams use peak-stop demand; buses only serve the first (city) stop.
-        demand_stop = (line_stops[0] if line_stops else {}) if vehicle_type == "BUS" else max(
+        demand_stop = (line_stops[0] if line_stops else {}) if vehicle_type in ("BUS","SHIP") else max(
             line_stops, key=lambda x: x["waiting_pax"], default={})
         waiting = int(demand_stop.get("waiting_pax") or 0)
         # Tram purchase decisions use all passengers waiting across this line's stops,
@@ -776,6 +823,83 @@ def api_vehicle_needs(q: dict) -> dict:
                 buy_count = 1
             elif sell_vehicles:
                 recommendation = "sell"
+            else:
+                recommendation = "ok"
+        elif vehicle_type in ("BUS","SHIP"):
+            # Buses and passenger ships share the same fleet policy: capacity deficit,
+            # six-minute headway target with a six-minute purchase cooldown, and safe
+            # removal of empty returners while retaining enough capacity and frequency.
+            capacity = float(largest_capacity or 0)
+            total_capacity = vehicle_count * capacity
+            required_count = max(1, math.ceil(waiting / capacity)) if capacity > 0 else 1
+            capacity_buy_count = math.ceil((waiting - total_capacity) / capacity) if capacity > 0 and waiting > total_capacity else 0
+            headway_seconds = headway_by_line.get(int(line_id))
+            vehicle_lines = current_bus_lines if vehicle_type == "BUS" else current_ship_lines
+            purchase_times = bus_purchase_times if vehicle_type == "BUS" else ship_purchase_times
+            youngest_vehicle_age_seconds = None
+            if current_game_time_ms is not None:
+                ages_ms = [
+                    current_game_time_ms - purchase_times[vid]
+                    for vid, assigned_line in vehicle_lines.items()
+                    if assigned_line == int(line_id) and vid in purchase_times
+                ]
+                if ages_ms:
+                    youngest_vehicle_age_seconds = max(0, min(ages_ms) / 1000.0)
+            frequency_buy = (
+                headway_seconds is not None
+                and headway_seconds > 360
+                and vehicle_count > 0
+                and youngest_vehicle_age_seconds is not None
+                and youngest_vehicle_age_seconds >= 360
+            )
+            buy_count = max(capacity_buy_count, 1 if frequency_buy else 0)
+            if vehicle_type == "BUS":
+                candidates = rows("""SELECT v.vehicle_id,v.name,COALESCE(v.capacity,0) AS capacity
+                                     FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                     WHERE v.game_id=? AND vs.snapshot_id=? AND v.carrier='ROAD' AND v.icon_type='Bus'
+                                       AND vs.line_id=? AND vs.state='EN_ROUTE'
+                                       AND COALESCE(vs.speed_ms,0)>0 AND COALESCE(vs.load,0)=0
+                                       AND EXISTS (SELECT 1 FROM vehicle_state old
+                                                   JOIN snapshot os USING(snapshot_id)
+                                                   WHERE os.game_id=v.game_id AND old.vehicle_id=v.vehicle_id
+                                                     AND old.line_id=vs.line_id AND COALESCE(old.load,0)>0)
+                                     ORDER BY COALESCE(v.capacity,0),v.name,v.vehicle_id""",(gid,vsid,line_id))
+            else:
+                candidates = rows("""SELECT v.vehicle_id,v.name,COALESCE(NULLIF(v.capacity,0),NULLIF(vm.capacity,0),0) AS capacity
+                                     FROM vehicle v JOIN vehicle_state vs ON vs.vehicle_id=v.vehicle_id
+                                     LEFT JOIN vehicle_model vm ON vm.game_id=v.game_id AND vm.key=v.model_key
+                                     WHERE v.game_id=? AND vs.snapshot_id=?
+                                       AND (upper(v.carrier) IN ('WATER','SHIP') OR lower(COALESCE(v.icon_type,''))='ship')
+                                       AND vs.line_id=? AND vs.state='EN_ROUTE'
+                                       AND COALESCE(vs.speed_ms,0)>0 AND COALESCE(vs.load,0)=0
+                                       AND EXISTS (SELECT 1 FROM vehicle_state old
+                                                   JOIN snapshot os USING(snapshot_id)
+                                                   WHERE os.game_id=v.game_id AND old.vehicle_id=v.vehicle_id
+                                                     AND old.line_id=vs.line_id AND COALESCE(old.load,0)>0)
+                                     ORDER BY COALESCE(v.capacity,0),v.name,v.vehicle_id""",(gid,vsid,line_id))
+            remaining_capacity = total_capacity
+            remaining_count = vehicle_count
+            max_sell = max(0,vehicle_count-required_count)
+            for candidate in candidates:
+                if len(sell_vehicles) >= max_sell:
+                    break
+                if remaining_count - 1 < required_count or headway_seconds is None or remaining_count <= 1:
+                    break
+                projected_headway_after_sale = headway_seconds * vehicle_count / (remaining_count - 1)
+                if projected_headway_after_sale > 360:
+                    break
+                if remaining_capacity - capacity < waiting:
+                    continue
+                sell_vehicles.append(candidate.get("name") or f"#{candidate['vehicle_id']}")
+                sell_vehicle_ids.append(int(candidate["vehicle_id"]))
+                remaining_capacity -= capacity
+                remaining_count -= 1
+            if sell_vehicles and buy_count:
+                recommendation = "buy_sell"
+            elif sell_vehicles:
+                recommendation = "sell"
+            elif buy_count:
+                recommendation = "buy"
             else:
                 recommendation = "ok"
         else:
@@ -875,8 +999,9 @@ def api_vehicle_needs(q: dict) -> dict:
             "line_waiting": line_waiting if vehicle_type == "TRAM" else waiting,
             "free_capacity": free_capacity if vehicle_type == "TRAM" else None,
             "capacity": largest_capacity, "total_capacity": v.get("total_capacity"),
-            "headway_seconds": headway_by_line.get(int(line_id)) if vehicle_type == "BUS" else None,
-            "youngest_bus_age_seconds": youngest_bus_age_seconds if vehicle_type == "BUS" else None,
+            "headway_seconds": headway_by_line.get(int(line_id)) if vehicle_type in ("BUS","SHIP") else None,
+            "youngest_bus_age_seconds": youngest_vehicle_age_seconds if vehicle_type == "BUS" else None,
+            "youngest_ship_age_seconds": youngest_vehicle_age_seconds if vehicle_type == "SHIP" else None,
             "recommendation": recommendation,
         })
     passenger_line_ids: set[int] = set()
