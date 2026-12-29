@@ -227,6 +227,23 @@
       st.freightTopApplied = true;
       save();
     }
+    // One-time migration: place the first supply-chain recommendation directly below
+    // freight adjustments in existing layouts, instead of appending it at the bottom.
+    if (tabOf(container) === "vehicle-needs" && !st.supplyFirstTopApplied) {
+      const its = items(st, container);
+      const freight = its.find(it => it.id === "freight-adjustments");
+      const supplyFirst = its.find(it => it.id === "supply-chain-first-recommendation");
+      if (freight && supplyFirst) {
+        supplyFirst.x = 0;
+        supplyFirst.y = freight.y + freight.h;
+        supplyFirst.w = COLS;
+        supplyFirst.h = 16;
+        resolve(its, supplyFirst);
+        commit(st, its);
+      }
+      st.supplyFirstTopApplied = true;
+      save();
+    }
     container.classList.add("placed");
     compact(items(st, container)).forEach(it => Object.assign(st.panels[it.id], { y: it.y }));
     cardsOf(container).forEach(c => {
