@@ -2221,7 +2221,10 @@ def api_supply_chain(q: dict) -> dict:
                     free_target_capacity = max(0.0, target_capacity - target_stock)
                     sizing_limit = min(required_per_turn, free_target_capacity)
                 except (TypeError, ValueError):
+                    # Missing receiver stock/capacity must not silently fall
+                    # back to an uncapped consist recommendation.
                     free_target_capacity = None
+                    sizing_limit = 0.0
             else:
                 free_target_capacity = None
 
