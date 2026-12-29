@@ -3260,11 +3260,18 @@ local function buyVehicleForLine(args)
 
 	local depot = api.engine.util.vehicle.findBestDepotForLine(carrier, modes, l, position)
 	if not depot or depot < 0 then error("no compatible depot found") end
+	-- Keep the source consist (models, grouping, MU metadata), but build fresh parts like the
+	-- in-game vehicle store. Copying TransportVehiclePart also copies its purchaseTime/age.
+	local vehicleUtil = ug_require "::/gui/line_vehicle_mgmt/vehicle_util.tl"
 	local config = api.type.TransportVehicleConfig.new(sourceTv.transportVehicleConfig)
-	for _, part in ipairs(arr(config.vehicles)) do
-		part.purchaseTime = 0
-		part.maintenanceState = 1
+	local freshParts = {}
+	for _, oldPart in ipairs(arr(sourceTv.transportVehicleConfig.vehicles)) do
+		local p = oldPart.part
+		local freshPart = vehicleUtil.makePart(p.modelId, not p.reversed, p.color)
+		freshParts[#freshParts + 1] = freshPart
 	end
+	if #freshParts == 0 then error("source vehicle has an empty consist") end
+	config.vehicles = freshParts
 
 	api.cmd.sendCommand(api.cmd.makeVehicleBuyCmd(api.engine.util.getPlayer(), depot, config),
 		function(command, success)
