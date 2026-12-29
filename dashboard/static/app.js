@@ -1148,8 +1148,14 @@ const rgbLit = (r, g, b, minY = 0.42) => {
         const headers = ["supply_chain_line", "supply_chain_source", "supply_chain_cargo", "supply_chain_target", "supply_chain_capacity", "supply_chain_required_turn", "supply_chain_adjustment", "supply_chain_suggested_consist"];
         freightTable.innerHTML = `<thead><tr>${headers.map(k => `<th>${esc(t(k))}</th>`).join("")}</tr></thead><tbody>${freight.map(x => {
           const a = x.adjustment || {}, c = a.suggested_consist || {}, ship = a.suggested_ship || {};
-          const status = a.status === "increase" ? t("supply_chain_increase") : t("supply_chain_decrease");
-          const consist = x.transport_type === "SHIP"
+          const status = a.status === "increase" ? t("supply_chain_increase")
+            : a.status === "decrease" ? t("supply_chain_decrease")
+            : a.status === "discontinue_export"
+              ? (a.reason === "domestic_demand_available"
+                ? t("supply_chain_export_stop_domestic")
+                : t("supply_chain_export_stop_surplus"))
+              : t("supply_chain_insufficient_data");
+          const consist = a.status === "discontinue_export" ? "–" : x.transport_type === "SHIP"
             ? (ship.status === "recommended"
               ? `<b>${esc(ship.model_name || "–")}</b> × ${int(ship.ship_count)}<br><small class="muted">${int(ship.capacity_per_ship)} ${esc(x.cargo_name)} / ship · ${int(ship.total_capacity)} ${esc(x.cargo_name)} total · ${int(a.required_capacity ?? x.required_per_turn)} required</small>`
               : "–")
