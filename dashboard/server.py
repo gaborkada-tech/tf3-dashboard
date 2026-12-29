@@ -2209,12 +2209,34 @@ def api_supply_chain(q: dict) -> dict:
         delivery_observed = line_delivery_observed(lid, cargo_id, candidate)
         adjustment = {"status": "waiting_for_first_delivery"}
         if delivery_observed and required_per_turn is not None and required_per_turn > 0 and actual_capacity > 0:
-            suggested = recommend_consist(int(output["cargo_id"]), required_per_turn, cover_demand=True)
+            # For industry receivers, a train must not unload more than the
+            # receiver can currently store. Annual/round-trip demand alone is
+            # not a safe consist-sizing limit when the receiver warehouse is
+            # already partially full.
+            sizing_limit = required_per_turn
+            if candidate.get("target_kind") == "industry":
+                try:
+                    target_stock = max(0.0, float(candidate.get("target_stock")))
+                    target_capacity = max(0.0, float(candidate.get("target_capacity")))
+                    free_target_capacity = max(0.0, target_capacity - target_stock)
+                    sizing_limit = min(required_per_turn, free_target_capacity)
+                except (TypeError, ValueError):
+                    free_target_capacity = None
+            else:
+                free_target_capacity = None
+
+            suggested = (
+                recommend_consist(int(output["cargo_id"]), sizing_limit, cover_demand=False)
+                if sizing_limit > 0 else
+                {"status": "unavailable", "reason": "receiver_has_no_free_capacity"}
+            )
             suggested_capacity = float(suggested.get("total_capacity") or 0) if suggested.get("status") == "recommended" else 0
-            if actual_capacity < required_per_turn * 0.90 and suggested_capacity > actual_capacity * 1.10:
+            if sizing_limit > 0 and actual_capacity < sizing_limit * 0.90 and suggested_capacity > actual_capacity * 1.10:
                 adjustment = {"status": "increase", "reason": "capacity_below_roundtrip_production", "suggested_consist": suggested}
-            elif actual_capacity > required_per_turn * 1.50 and suggested_capacity > 0 and suggested_capacity < actual_capacity * 0.90:
+            elif sizing_limit > 0 and actual_capacity > sizing_limit * 1.50 and suggested_capacity > 0 and suggested_capacity < actual_capacity * 0.90:
                 adjustment = {"status": "decrease", "reason": "capacity_exceeds_roundtrip_need", "suggested_consist": suggested}
+            elif sizing_limit <= 0:
+                adjustment = {"status": "ok", "reason": "receiver_has_no_free_capacity", "suggested_consist": suggested}
             else:
                 adjustment = {"status": "ok", "suggested_consist": suggested}
         elif delivery_observed and (required_per_turn is None or actual_capacity <= 0):
