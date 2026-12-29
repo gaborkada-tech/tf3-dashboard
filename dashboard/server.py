@@ -2374,6 +2374,7 @@ def api_supply_chain(q: dict) -> dict:
             producer_export_share = max(
                 0.0, float(export_allocations.get((int(industry_id), int(cargo_id)), 0.0))
             )
+            discontinued_export_line_ids: set[int] = set()
             for candidate, line in matched:
                 route = make_active_route(source, output, candidate, line)
                 if candidate.get("is_export_hub"):
@@ -2388,6 +2389,9 @@ def api_supply_chain(q: dict) -> dict:
                             "reason": "no_exportable_surplus",
                         }
                     if route["adjustment"].get("status") == "discontinue_export":
+                        # This export route is being stopped; it must not reserve
+                        # source stock against a newly available domestic receiver.
+                        discontinued_export_line_ids.add(int(line["line_id"]))
                         # Do not show the producer's full output as an export flow
                         # when the route is specifically flagged for termination.
                         route["annual_flow"] = 0
@@ -2404,7 +2408,8 @@ def api_supply_chain(q: dict) -> dict:
             # This includes newly started trains already travelling to collect the cargo.
             reserved_line_ids = {
                 int(line_id) for line_id in active_line_ids
-                if line_allows_source_cargo(line_id, industry_id, int(cargo_id))
+                if line_id not in discontinued_export_line_ids
+                and line_allows_source_cargo(line_id, industry_id, int(cargo_id))
             }
             reserved_source_stock = sum(
                 max(0.0, float(
