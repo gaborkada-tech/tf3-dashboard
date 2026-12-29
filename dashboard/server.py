@@ -2109,6 +2109,10 @@ def api_supply_chain(q: dict) -> dict:
             ]
         return any(a != b for a in source_positions for b in target_positions)
 
+    # Vehicle history is immutable during one API request. Cache it per line so
+    # every source/receiver candidate does not rescan the same snapshots.
+    line_delivery_history_cache: dict[int, list] = {}
+
     def line_delivery_observed(line_id: int, cargo_id: int, candidate: dict) -> bool:
         """Detect a line-specific unload: onboard cargo decreases at the matched receiver stop.
 
@@ -2142,12 +2146,15 @@ def api_supply_chain(q: dict) -> dict:
                        if v.get("line_id") == line_id and str(v.get("carrier") or "").upper() == "RAIL"]
         if not vehicle_ids:
             return False
-        placeholders = ",".join("?" for _ in vehicle_ids)
-        history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id,
-                                  vs.state, vs.speed_ms
-                           FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
-                           WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
-                           ORDER BY vs.snapshot_id, vs.vehicle_id""", (gid, *vehicle_ids))
+        history = line_delivery_history_cache.get(int(line_id))
+        if history is None:
+            placeholders = ",".join("?" for _ in vehicle_ids)
+            history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id,
+                                      vs.state, vs.speed_ms
+                               FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
+                               WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
+                               ORDER BY vs.snapshot_id, vs.vehicle_id""", (gid, *vehicle_ids))
+            line_delivery_history_cache[int(line_id)] = history
         # Treat the consist as one train: cargo may be distributed over several wagons.
         # A delivery is confirmed only after the whole consist is empty at the receiver,
         # and a later snapshot shows it has departed (moving, EN_ROUTE).
@@ -2768,6 +2775,7 @@ def api_supply_chain(q: dict) -> dict:
             return bool(name and name in stop_name)
 
         ship_delivery_cache: dict[tuple[int, int, int], bool] = {}
+        ship_delivery_history_cache: dict[int, list] = {}
 
         def ship_line_delivery_observed(line_id: int, cargo_id: int, target_stop_index: int) -> bool:
             cache_key = (int(line_id), int(cargo_id), int(target_stop_index))
@@ -2778,12 +2786,15 @@ def api_supply_chain(q: dict) -> dict:
             if not vehicle_ids:
                 ship_delivery_cache[cache_key] = False
                 return False
-            placeholders = ",".join("?" for _ in vehicle_ids)
-            history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id
-                               FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
-                               WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
-                               ORDER BY vs.vehicle_id, vs.snapshot_id""",
-                           (gid, *vehicle_ids))
+            history = ship_delivery_history_cache.get(int(line_id))
+            if history is None:
+                placeholders = ",".join("?" for _ in vehicle_ids)
+                history = rows(f"""SELECT vs.vehicle_id, vs.stop_index, vs.cargo, vs.snapshot_id
+                                   FROM vehicle_state vs JOIN snapshot s USING(snapshot_id)
+                                   WHERE s.game_id=? AND vs.vehicle_id IN ({placeholders})
+                                   ORDER BY vs.vehicle_id, vs.snapshot_id""",
+                               (gid, *vehicle_ids))
+                ship_delivery_history_cache[int(line_id)] = history
             previous: dict[int, tuple[float, int | None]] = {}
             observed = False
             cargo_key = str(int(cargo_id))
@@ -3190,6 +3201,25 @@ def api_supply_chain(q: dict) -> dict:
     pax_line_ids &= set(ship_vehicles_by_line)
     pax_line_state = {int(x["line_id"]): x for x in latest_line_state if int(x["line_id"]) in pax_line_ids}
 
+    # Index active cargo-ship routes once. The recommendation loop below checks
+    # many producer/target pairs; querying line_capacity and line_stop for every
+    # pair made this work grow with both route count and producer count.
+    cargo_ship_routes_by_cargo: dict[int, list[tuple[int, set[int]]]] = {}
+    cargo_groups_by_line: dict[int, set[int]] = {}
+    for cargo_line_id, stops in raw_stops_by_line.items():
+        cargo_groups_by_line[int(cargo_line_id)] = {
+            int(stop["station_group"]) if stop.get("station_group") is not None else -1
+            for stop in stops
+        }
+    for capacity_row in latest_capacity_rows:
+        cargo_line_id = int(capacity_row["line_id"])
+        cargo_id = int(capacity_row["cargo_id"])
+        if (cargo_line_id in ship_vehicles_by_line
+                and cargo_id not in passenger_cargo_ids):
+            cargo_ship_routes_by_cargo.setdefault(cargo_id, []).append(
+                (cargo_line_id, cargo_groups_by_line.get(cargo_line_id, set()))
+            )
+
     # IMPORTANT: include ALL station rows at each line stop, not only is_cargo=1.
     # Fish-farm endpoints are commonly non-cargo stations and their catch can be
     # empty; exact station/industry name matching is the fallback in that case.
@@ -3378,22 +3408,12 @@ def api_supply_chain(q: dict) -> dict:
                         # Do not duplicate an already configured cargo ship route between
                         # the same dock groups. Passenger lines remain separate services.
                         already_served = False
-                        for cargo_line_id, vehicles in ship_vehicles_by_line.items():
-                            if cargo_line_id == line_id or not vehicles:
-                                continue
-                            carries_cargo = rows("""SELECT 1 FROM line_capacity lc
-                                                    JOIN snapshot sx USING(snapshot_id)
-                                                    WHERE sx.game_id=? AND lc.line_id=? AND lc.cargo_id=?
-                                                      AND lc.snapshot_id=(SELECT MAX(x.snapshot_id) FROM line_capacity x
-                                                        JOIN snapshot sy USING(snapshot_id)
-                                                        WHERE sy.game_id=sx.game_id AND x.line_id=lc.line_id)
-                                                    LIMIT 1""", (gid, cargo_line_id, cargo_id))
-                            if not carries_cargo:
-                                continue
-                            cargo_stops = {int(x.get("station_group") or -1) for x in rows(
-                                """SELECT station_group FROM line_stop WHERE game_id=? AND line_id=?
-                                   AND gone IS NULL""", (gid, cargo_line_id))}
-                            if int(source_stop.get("station_group") or -1) in cargo_stops and int(target_stop.get("station_group") or -1) in cargo_stops:
+                        source_group = int(source_stop.get("station_group") or -1)
+                        target_group = int(target_stop.get("station_group") or -1)
+                        for cargo_line_id, cargo_groups in cargo_ship_routes_by_cargo.get(cargo_id, []):
+                            if (cargo_line_id != line_id
+                                    and source_group in cargo_groups
+                                    and target_group in cargo_groups):
                                 already_served = True
                                 break
                         if already_served:
