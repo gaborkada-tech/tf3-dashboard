@@ -1241,7 +1241,13 @@ def api_vehicle_needs(q: dict) -> dict:
     # The helper is defined later in this module but is available when requests execute.
     freight_adjustments = [
         route for route in (supply.get("active_routes") or [])
-        if (route.get("adjustment") or {}).get("status") in ("increase", "decrease")
+        if (
+            (route.get("adjustment") or {}).get("status") in ("increase", "decrease")
+            or (
+                (route.get("adjustment") or {}).get("status") == "discontinue_export"
+                and route.get("delivery_observed") is True
+            )
+        )
     ]
     return {"lines": result, "summary": summary, "empty": False,
             "freight_adjustments": freight_adjustments}
@@ -2121,8 +2127,14 @@ def api_supply_chain(q: dict) -> dict:
             except (TypeError, ValueError):
                 target_stock = None
             # line_stop.stop_index is 1-based, vehicle_state.stop_index is 0-based.
+            # Export Hub stops have no industry stock ID, so match their exported
+            # station/stop name just as line_serves_candidate does.
+            target_name_norm = str(candidate.get("target_name") or "").casefold().strip()
             target_positions = {int(st["stop_index"]) - 1 for st in stops
-                                if target_stock is not None and target_stock in st["stock_ids"]}
+                                if (target_stock is not None and target_stock in st["stock_ids"])
+                                or (candidate.get("is_export_hub") and target_name_norm
+                                    and target_name_norm in
+                                        (st["station_name"] + " " + st["stop_name"]).casefold())}
         if not target_positions:
             return False
         vehicle_ids = [v["vehicle_id"] for v in active_vehicles
