@@ -1091,6 +1091,48 @@ const rgbLit = (r, g, b, minY = 0.42) => {
       x.transport_type !== "SHIP" || x.delivery_observed === true
     );
 
+    // Show the first route recommendation from Supply Chain on this tab as
+    // well, using the same distance-first ordering as the full Supply Chain table.
+    const supply = await api("/api/supply_chain");
+    const recommendationRows = [];
+    (supply.chains || []).forEach(chain => {
+      (chain.candidates || []).forEach(candidate => {
+        recommendationRows.push({ ...chain, ...candidate, recommendation_mode: "Train" });
+      });
+    });
+    (supply.ship_recommendations || []).forEach(candidate => {
+      recommendationRows.push({
+        ...candidate, recommendation_mode: "Ship", target_kind: "port",
+        distance_m: null, produced_year: candidate.flow_year,
+        max_prod_year: candidate.flow_year
+      });
+    });
+    recommendationRows.sort((a, b) => {
+      const ad = a.distance_m == null ? Number.POSITIVE_INFINITY : Number(a.distance_m);
+      const bd = b.distance_m == null ? Number.POSITIVE_INFINITY : Number(b.distance_m);
+      return ad - bd;
+    });
+    const firstRecommendation = recommendationRows[0] || null;
+    const firstCard = $("#supply-chain-first-card");
+    const firstTable = $("#supply-chain-first-table");
+    if (firstCard && firstTable) {
+      firstCard.hidden = !firstRecommendation;
+      if (firstRecommendation) {
+        const x = firstRecommendation;
+        const c = x.train_consist || {};
+        const fleet = x.recommendation_mode === "Ship"
+          ? (x.suggested_vehicle
+            ? `<b>${esc(x.suggested_vehicle)}</b> × ${int(x.suggested_vehicle_count)}<br><small class="muted">${int(x.suggested_vehicle_capacity)} ${esc(x.cargo_name)} / ship</small>`
+            : '<span class="muted">–</span>')
+          : (c.status === "recommended"
+            ? `<b>${esc(c.locomotive.name || "–")}</b> + ${int(c.wagon_count)} × ${esc(c.wagon.name || "–")}<br><small class="muted">${int(x.initial_load)} / ${int(c.total_capacity)} ${esc(x.cargo_name)} · ${num(c.total_length, 1)} m</small>`
+            : '<span class="muted">–</span>');
+        firstTable.innerHTML = `<thead><tr><th>${esc(t("supply_chain_source"))}</th><th>${esc(t("supply_chain_cargo"))}</th><th>${esc(t("supply_chain_target"))}</th><th>${esc(t("supply_chain_distance"))}</th><th>${esc(t("supply_chain_train_consist"))}</th></tr></thead><tbody><tr><td>${esc(x.source_name || "–")}</td><td>${esc(x.cargo_name || "–")}</td><td>${esc(x.target_name || "–")}</td><td class="num">${x.distance_m == null ? "–" : num(x.distance_m / 1000, 2) + " km"}</td><td>${fleet}</td></tr></tbody>`;
+      } else {
+        firstTable.innerHTML = "";
+      }
+    }
+
     const table = $("#tram-needs-table");
     if (!lines.length) {
       table.innerHTML = `<tbody><tr><td class="muted">${esc(t("tram_no_lines"))}</td></tr></tbody>`;
