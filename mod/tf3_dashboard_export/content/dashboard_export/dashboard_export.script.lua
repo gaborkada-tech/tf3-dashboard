@@ -1948,6 +1948,7 @@ local SLOW_SECTIONS = {
 }
 
 local slowJob = nil    -- cycle in progress
+local forceSlowCycle = false  -- a successful vehicle purchase/assignment needs a fresh line + vehicle snapshot
 local slowCache = nil  -- last cycle whose slow_*.lua files are all written: what the fast snapshots refer to
 local slowPending = nil    -- a finished cycle whose files are still being written (one per frame)
 local slowWriteQueue = {}  -- section names of slowPending still to be written
@@ -3273,6 +3274,7 @@ local function buyVehicleForLine(args)
 			api.cmd.sendCommand(api.cmd.makeVehicleSetLineCmd(resultVehicle, l, 0),
 				function(_, lineSuccess)
 					if lineSuccess then
+						forceSlowCycle = true
 						debug("vehicle_buy: purchased and assigned " .. tostring(resultVehicle) .. " to line " .. tostring(l))
 					else
 						debug("vehicle_buy: purchased, but line assignment failed for " .. tostring(resultVehicle))
@@ -3752,9 +3754,10 @@ function COST.export(now)
 	-- to its slow_*.lua files one per frame (slowWriteNext) before the fast snapshots start referring to it.
 	-- While the player is busy on the dashboard (activity hint) a cycle is started early and run with a much larger
 	-- per-frame budget, and the slow files are flushed in one go: the hitch lands while nobody watches the game.
-	local due = (now - lastSlow) >= o.interval_slow or (active and (now - lastSlow) >= ACTIVITY.MIN_AGE)
+	local due = forceSlowCycle or (now - lastSlow) >= o.interval_slow or (active and (now - lastSlow) >= ACTIVITY.MIN_AGE)
 	if slowJob == nil and slowPending == nil and due then
 		lastSlow = now
+		forceSlowCycle = false
 		local ok, err = pcall(function()
 			local names, keys = cargoNames(true)
 			gameLanguage(true)
