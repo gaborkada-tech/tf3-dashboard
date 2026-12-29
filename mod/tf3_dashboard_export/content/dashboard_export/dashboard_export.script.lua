@@ -3227,6 +3227,61 @@ local function lineEntity(args)
 	return l
 end
 
+local function buyVehicleForLine(args)
+	local l = lineEntity(args)
+	local vehicles = arr(api.engine.system.transportVehicleSystem.getLineVehicles(l))
+	if #vehicles == 0 then error("cannot clone a vehicle: line has no vehicle") end
+	local sourceTv = comp(vehicles[1], api.type.ComponentType.TRANSPORT_VEHICLE)
+	if not sourceTv then error("source vehicle has no transport component") end
+	local carrier = sourceTv.carrier
+	local modes = {}
+	local enum = api.type["enum"].TransportMode
+	if carrier == api.type["enum"].Carrier.TRAM then
+		modes = { enum.TRAM, enum.ELECTRIC_TRAM, enum.TRAM_TRACK, enum.ELECTRIC_TRAM_TRACK }
+	elseif carrier == api.type["enum"].Carrier.ROAD then
+		modes = { enum.BUS, enum.TRUCK }
+	else
+		error("only tram and bus purchases are supported")
+	end
+
+	local line = comp(l, api.type.ComponentType.LINE)
+	local position = nil
+	for _, stop in ipairs(arr(line.stops)) do
+		if stop.stationGroup >= 0 and stop.station >= 0 then
+			local group = comp(stop.stationGroup, api.type.ComponentType.STATION_GROUP)
+			local stations = group and arr(group.stations) or {}
+			local station = stations[stop.station + 1]
+			local bb = station and comp(station, api.type.ComponentType.BOUNDING_VOLUME)
+			if bb then position = (bb.bbox.max + bb.bbox.min) * 0.5; break end
+		end
+	end
+	if not position then error("could not determine a station position for this line") end
+
+	local depot = api.engine.util.vehicle.findBestDepotForLine(carrier, modes, l, position)
+	if not depot or depot < 0 then error("no compatible depot found") end
+	local config = api.type.TransportVehicleConfig.new(sourceTv.transportVehicleConfig)
+	for _, part in ipairs(arr(config.vehicles)) do
+		part.purchaseTime = 0
+		part.maintenanceState = 1
+	end
+
+	api.cmd.sendCommand(api.cmd.makeVehicleBuyCmd(api.engine.util.getPlayer(), depot, config),
+		function(command, success)
+			if not success then debug("vehicle_buy: purchase command rejected for line " .. tostring(l)); return end
+			local resultVehicle = command and command.resultVehicleEntity
+			if not resultVehicle or resultVehicle < 0 then debug("vehicle_buy: result vehicle unavailable"); return end
+			api.cmd.sendCommand(api.cmd.makeVehicleSetLineCmd(resultVehicle, l, 0),
+				function(_, lineSuccess)
+					if lineSuccess then
+						debug("vehicle_buy: purchased and assigned " .. tostring(resultVehicle) .. " to line " .. tostring(l))
+					else
+						debug("vehicle_buy: purchased, but line assignment failed for " .. tostring(resultVehicle))
+					end
+				end)
+		end)
+	return true, nil
+end
+
 -- send one command per vehicle of the line; returns ok if at least one was sent
 local function forEachLineVehicle(args, make)
 	local l = lineEntity(args)
@@ -3398,6 +3453,7 @@ local COMMANDS = {
 	vehicle_reverse = function(args) return sendCmd(api.cmd.makeVehicleReverseCmd(vehicleEntity(args))) end,
 	vehicle_depart = function(args) return sendCmd(api.cmd.makeVehicleTryToDepartCmd(vehicleEntity(args))) end,
 	vehicle_to_depot = function(args) return sendCmd(api.cmd.makeVehicleSendToDepotCmd(vehicleEntity(args), false)) end,
+	vehicle_buy = function(args) return buyVehicleForLine(args) end,
 	-- ---- lines
 	-- Edit the departure configuration of one stop. Same mechanism as the game's cargo filter window:
 	-- copy the Line component, change the fields given in args, send the whole line back.
