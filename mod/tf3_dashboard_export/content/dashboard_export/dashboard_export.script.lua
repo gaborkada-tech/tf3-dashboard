@@ -3264,10 +3264,15 @@ local function buyVehicleForLine(args)
 	-- in-game vehicle store. Copying TransportVehiclePart also copies its purchaseTime/age.
 	local vehicleUtil = ug_require "::/gui/line_vehicle_mgmt/vehicle_util.tl"
 	local config = api.type.TransportVehicleConfig.new(sourceTv.transportVehicleConfig)
+	local gameTime = comp(api.engine.util.getWorld(), api.type.ComponentType.GAME_TIME)
+	if not gameTime then error("game time component unavailable") end
 	local freshParts = {}
 	for _, oldPart in ipairs(arr(sourceTv.transportVehicleConfig.vehicles)) do
 		local p = oldPart.part
 		local freshPart = vehicleUtil.makePart(p.modelId, not p.reversed, p.color)
+		-- A zero purchaseTime means the beginning of the game, not "just bought".
+		-- The age helper calculates age from current gameTime - purchaseTime.
+		freshPart.purchaseTime = gameTime.gameTime
 		-- makePart rebuilds compartment2loadConfig, but the engine also requires
 		-- one autoLoadConfig entry per compartment. Preserve the source part's
 		-- matching per-compartment auto-load settings.
