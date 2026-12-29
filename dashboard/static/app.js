@@ -1084,7 +1084,7 @@ const rgbLit = (r, g, b, minY = 0.42) => {
 
   async function renderVehicleNeeds() {
     const d = await api("/api/vehicle_needs");
-    const lines = (d.lines || []).filter(l => l.vehicle_type !== "SHIP");
+    const lines = d.lines || [];
     const freight = d.freight_adjustments || [];
 
     const table = $("#tram-needs-table");
