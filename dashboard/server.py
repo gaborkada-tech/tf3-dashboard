@@ -67,6 +67,7 @@ ALLOWED_CMDS = {
     "select_entity": ("entity",), "open_line_manager": ("line",), "close_windows": (),
     "vehicle_stop": ("vehicle",), "vehicle_start": ("vehicle",), "vehicle_reverse": ("vehicle",),
     "vehicle_depart": ("vehicle",), "vehicle_to_depot": ("vehicle",),
+    "vehicle_buy": ("line",),
     # lines (departure configuration of stops, whole-line vehicle actions, rename)
     "line_set_stop": ("line", "stop"), "line_set_all_stops": ("line",), "line_set_terminals": ("line", "stop", "main"),
     "line_stop_all": ("line",), "line_start_all": ("line",), "line_all_to_depot": ("line",),
