@@ -1964,8 +1964,17 @@ def api_supply_chain(q: dict) -> dict:
                 target_stock = int(target_stock) if target_stock is not None else None
             except (TypeError, ValueError):
                 target_stock = None
-            target_positions = [st["stop_index"] for st in stops
-                                if target_stock is not None and target_stock in st["stock_ids"]]
+            target_name_norm = str(candidate.get("target_name") or "").casefold().strip()
+            target_positions = [
+                st["stop_index"] for st in stops
+                if (target_stock is not None and target_stock in st["stock_ids"])
+                or (
+                    candidate.get("is_export_hub")
+                    and target_name_norm
+                    and target_name_norm in
+                        (st["station_name"] + " " + st["stop_name"]).casefold()
+                )
+            ]
         return any(a != b for a in source_positions for b in target_positions)
 
     def line_delivery_observed(line_id: int, cargo_id: int, candidate: dict) -> bool:
