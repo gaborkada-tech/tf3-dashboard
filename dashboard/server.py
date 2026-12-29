@@ -2922,8 +2922,18 @@ def api_supply_chain(q: dict) -> dict:
                                             } if best else None),
                                         })(
                                             min((
-                                                (max(1, int(math.ceil(required / cap))), model,
-                                                 max(1, int(math.ceil(required / cap))), cap)
+                                                # required is cargo needed per current departure.
+                                                # Multiplying by the current fleet count recovers
+                                                # the cargo accumulated over one full ship round trip.
+                                                # Use this fleet-independent amount for fleet sizing,
+                                                # or reducing the fleet doubles required and causes
+                                                # a sell/buy oscillation.
+                                                (max(1, int(math.ceil(
+                                                    required * max(1, ship_vehicle_counts.get(line_id, 0)) / cap
+                                                ))), model,
+                                                 max(1, int(math.ceil(
+                                                     required * max(1, ship_vehicle_counts.get(line_id, 0)) / cap
+                                                 ))), cap)
                                                 for model in ship_capacity_model_rows
                                                 if (model.get("year_from") is None or int(model["year_from"]) <= ship_game_year)
                                                 and (model.get("year_to") is None or int(model["year_to"]) >= ship_game_year)
