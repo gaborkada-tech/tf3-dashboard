@@ -70,9 +70,10 @@ using the compatible `maranggCargoRangeMultiplier` parameter (0.25x–10x,
 default 2x).
 
 The callback reads the current terrain cursor through
-`api.gui.mouse.hasTerrainPosition()` and `getTerrainPosition()`. It uses the
-documented 200 m base cargo catchment radius multiplied by the selected range
-value, then runs the planner and creates the station template. If no valid
+`api.gui.mouse.hasTerrainPosition()` and `getTerrainPosition()`. It uses a
+200 m planning baseline multiplied by the selected range value, then runs the
+planner and creates the station template. The baseline must be checked against
+the actual station catchment in-game. If no valid
 terrain position is available, it falls back to a normal, unplanned ASB cargo
 layout rather than inventing coordinates.
 
@@ -105,15 +106,13 @@ menu's normal large-building option would otherwise choose a single building.
 - The 200 m base radius and the range multiplier are grounded in the 40444
   construction documentation and gabri_cargo_catchment_1 parameter contract,
   but the combined result needs in-game comparison with the visible catchment.
-- A separate global platform limit contributed by unrelated station mods is
-  not discovered automatically; the physical limit is the count of cargo
-  platform rows in the ASB layout.
 - Existing cargo stations are not yet expandable through this mod.
 
 ## Compatibility rules
 
 The mod does not overwrite Advanced Station Builder or Advanced Station Editor
-scripts. When construction integration is added, all existing construction
-parameters must be copied forward, including
+scripts. The construction adapter copies all incoming parameters to both the
+station and ASB track constructions, including
 `maranggCargoRangeMultiplier` from gabri_cargo_catchment_1 and parameters
-belonging to other mods. Only explicitly changed keys should be replaced.
+belonging to other mods. Only the ASB snap marker and the effective building
+settings are changed.
