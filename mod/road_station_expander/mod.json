@@ -1,0 +1,11 @@
+{
+    "modId": "road_station_expander",
+    "revision": 69,
+    "severityAdd": "None",
+    "severityRemove": "None",
+    "visible": true,
+    "cosmetic": false,
+    "runScript": {
+        "fileName": "road_station_expander::mod.script@runFn"
+    }
+}

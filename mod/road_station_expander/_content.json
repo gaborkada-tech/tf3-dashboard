@@ -1,0 +1,14 @@
+{
+    "archives": null,
+    "files": [
+        "construction/rse_passenger_station.metacon.lua",
+        "construction/rail_station_expander.script.lua",
+        "construction/station_expander.script.lua",
+        "gui/road_station_expander/road_station_expander_reset.script.lua",
+        "gui/road_station_expander/road_station_expander_window.script.lua",
+        "gui/road_station_expander/road_station_expander_reset.res.lua",
+        "gui/road_station_expander/road_station_expander.css.lua",
+        "gui/road_station_expander/road_station_expander_window.res.lua",
+        "mod.script.lua"
+    ]
+}
