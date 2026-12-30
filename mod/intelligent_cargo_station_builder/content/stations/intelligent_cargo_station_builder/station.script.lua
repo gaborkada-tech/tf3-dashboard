@@ -71,6 +71,9 @@ local function cargoTemplateFn(captureParams, params)
     local radius = BASE_CARGO_RADIUS * multiplier
 
     local plan = stationPlan.build(center, radius, buildParams, layout.CARGO)
+    -- Keep the station and its separate passthrough-track construction in sync
+    -- with the automatically selected platform/track count.
+    buildParams.tracks = plan.layout.settings.tracks
     print(string.format(
         "Intelligent Cargo Station: center=(%.1f, %.1f), radius=%.1f m, industries=%d, towns=%d, terminals=%d, platforms=%d/%d.",
         center.x, center.y, radius,
