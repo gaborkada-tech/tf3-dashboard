@@ -1,7 +1,6 @@
--- Converts the nearby facilities' cargo needs into station terminal requirements.
--- Station specialization indices follow Advanced Station Builder's cargo menu:
--- 1 Universal, 2 Liquid, 3 Bulk, 4 Flatbed, 5 Goods.
--- Unknown game cargo classes are reported, never guessed.
+-- Converts nearby facilities' cargo needs into station terminal requirements.
+-- CargoClassId is an integer in build 40444; resolve it through the resource repository
+-- and classify by the resource's stable tag, never by tostring(id).
 
 local terminalPlan = {}
 
@@ -20,14 +19,22 @@ local function cargoClasses(cargoType)
     return classes
 end
 
-local function specializationForClass(classId)
-    local name = string.lower(tostring(classId))
-    for key, index in pairs(SPECIALIZATIONS) do
-        if name == key or name:find(key, 1, true) then
-            return index
-        end
+local function cargoClassTag(classId)
+    if not api.res or not api.res.cargoClassRep then return nil end
+    local ok, cargoClass = pcall(api.res.cargoClassRep.get, classId)
+    if not ok or type(cargoClass) ~= "table" then return nil end
+    if type(cargoClass.tag) == "string" and cargoClass.tag ~= "" then
+        return string.lower(cargoClass.tag)
     end
     return nil
+end
+
+local function specializationForClass(classId)
+    local tag = cargoClassTag(classId)
+    if not tag then return nil, tostring(classId) end
+    -- Exact tag matching is intentional: unknown/custom classes must not be
+    -- silently assigned to an unrelated terminal specialization.
+    return SPECIALIZATIONS[tag], tag
 end
 
 local function specializationsForCargo(cargoType)
@@ -35,14 +42,14 @@ local function specializationsForCargo(cargoType)
     if not classes then return {}, { tostring(cargoType) .. ": " .. err } end
     local result, seen, unknown = {}, {}, {}
     for _, classId in pairs(classes) do
-        local specialization = specializationForClass(classId)
+        local specialization, tag = specializationForClass(classId)
         if specialization then
             if not seen[specialization] then
                 seen[specialization] = true
                 result[#result + 1] = specialization
             end
         else
-            unknown[#unknown + 1] = tostring(classId)
+            unknown[#unknown + 1] = tag or tostring(classId)
         end
     end
     table.sort(result)
