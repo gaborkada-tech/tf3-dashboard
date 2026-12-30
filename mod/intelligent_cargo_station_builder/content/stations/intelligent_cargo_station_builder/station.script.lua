@@ -18,33 +18,91 @@ local function copy(source)
     return result
 end
 
-local function describeCaptureParams(value)
-    if type(value) ~= "table" then
-        return "type=" .. type(value) .. ", value=" .. tostring(value)
+local function describeCaptureParams(value, maxDepth, maxEntries)
+    maxDepth = maxDepth or 2
+    maxEntries = maxEntries or 20
+
+    local function describe(item, depth, seen)
+        local itemType = type(item)
+        if itemType ~= "table" then
+            if itemType == "string" then
+                return string.format("%q", item)
+            end
+            if itemType == "number" or itemType == "boolean" or itemType == "nil" then
+                return tostring(item)
+            end
+            return "<" .. itemType .. ">"
+        end
+
+        if seen[item] then
+            return "<cycle>"
+        end
+        if depth >= maxDepth then
+            return "<table:depth-limit>"
+        end
+
+        seen[item] = true
+        local entries = {}
+        local count = 0
+        for key, nestedValue in pairs(item) do
+            count = count + 1
+            if count > maxEntries then
+                entries[#entries + 1] = "...<entry-limit>"
+                break
+            end
+            local keyText = type(key) == "string" and key or tostring(key)
+            entries[#entries + 1] = keyText .. "=" .. describe(nestedValue, depth + 1, seen)
+        end
+        seen[item] = nil
+        table.sort(entries)
+        return "{" .. table.concat(entries, ",") .. "}"
     end
 
-    local keys = {}
-    for key, item in pairs(value) do
-        local description = tostring(key) .. "=" .. type(item)
-        if type(item) == "number" or type(item) == "string" or type(item) == "boolean" then
-            description = description .. "(" .. tostring(item) .. ")"
-        elseif type(item) == "table" then
-            local nested = {}
-            for nestedKey, nestedValue in pairs(item) do
-                local nestedDescription = tostring(nestedKey) .. ":" .. type(nestedValue)
-                if type(nestedValue) == "number" or type(nestedValue) == "string"
-                    or type(nestedValue) == "boolean" then
-                    nestedDescription = nestedDescription .. "=" .. tostring(nestedValue)
-                end
-                nested[#nested + 1] = nestedDescription
-            end
-            table.sort(nested)
-            description = description .. "{" .. table.concat(nested, ",") .. "}"
-        end
-        keys[#keys + 1] = description
+    return "type=" .. type(value) .. " " .. describe(value, 0, {})
+end
+
+local templateCallbackDiagnosticLogged = false
+
+local function diagnoseTemplateCallback(captureParams)
+    if templateCallbackDiagnosticLogged then
+        return
     end
-    table.sort(keys)
-    return "type=table {" .. table.concat(keys, ", ") .. "}"
+    templateCallbackDiagnosticLogged = true
+
+    print("Intelligent Cargo Station: template callback captureParams: "
+        .. describeCaptureParams(captureParams, 2, 20))
+
+    local ok, available, positionOrError = pcall(function()
+        if type(api) ~= "table" or type(api.gui) ~= "table" then
+            return false, "api.gui unavailable"
+        end
+        if type(api.gui.mouse) ~= "table" then
+            return false, "api.gui.mouse unavailable"
+        end
+        if type(api.gui.mouse.hasTerrainPosition) ~= "function"
+                or type(api.gui.mouse.getTerrainPosition) ~= "function" then
+            return false, "mouse terrain-position functions unavailable"
+        end
+        if not api.gui.mouse.hasTerrainPosition() then
+            return false, "mouse has no terrain position"
+        end
+        return true, api.gui.mouse.getTerrainPosition()
+    end)
+
+    if not ok then
+        print("Intelligent Cargo Station: template callback GUI probe failed: " .. tostring(available))
+    elseif not available then
+        print("Intelligent Cargo Station: template callback GUI probe: " .. tostring(positionOrError))
+    else
+        local position = positionOrError
+        if type(position) == "table" then
+            print("Intelligent Cargo Station: template callback mouse position: "
+                .. describeCaptureParams(position, 1, 10))
+        else
+            print("Intelligent Cargo Station: template callback mouse position type="
+                .. type(position) .. ", value=" .. tostring(position))
+        end
+    end
 end
 
 local previewReadDiagnosticLogged = false
@@ -101,6 +159,7 @@ local function stationParams(params)
 end
 
 local function cargoTemplateFn(captureParams, params)
+    diagnoseTemplateCallback(captureParams)
     params = params or {}
     local buildParams = stationParams(params)
     local center = placementCenter(captureParams)
