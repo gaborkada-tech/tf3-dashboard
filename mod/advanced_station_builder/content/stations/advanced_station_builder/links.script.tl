@@ -14,7 +14,7 @@
 -- has to be gone before anything else happens. So the throat work waits until construction mode has been left.
 
 local record LinksState
-	previewPosition : {x : number, y : number, z : number}
+	previewPosition : {string : any}
 end
 
 local record Link
