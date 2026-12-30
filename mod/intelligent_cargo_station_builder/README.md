@@ -82,9 +82,10 @@ passthrough/throat construction receives the same effective layout parameters,
 so its track geometry remains aligned with the large main building. The cargo
 tracks construction continues to call ASB's original `cargoTracksFn`.
 
-The large main building is selected independently of track count. The planner
-adds the corresponding ASB cargo side-building modules even though the ASB
-menu's normal large-building option would otherwise choose a single building.
+The large main building is fixed independently of track count and centered
+along the platforms. The planner adds the corresponding ASB cargo side-building
+modules even though the ASB menu's normal large-building option would otherwise
+choose a single building.
 
 ## Known limitations
 
