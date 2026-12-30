@@ -42,10 +42,12 @@ For a combined cargo and station-layout plan:
         availablePlatformCount
     )
 
-The caller must supply `availablePlatformCount` from the active station layout;
-there is deliberately no hard-coded vanilla platform limit. The result includes
-the analysis, ASB layout, per-platform specialization assignments, generated
-module table, and capacity diagnostics.
+The optional `availablePlatformCount` argument can impose a stricter limit
+when the caller knows about an external restriction. When omitted, the planner
+counts the cargo-platform rows in the actual ASB layout generated from the
+current construction settings. It never assumes a fixed vanilla limit. The
+result includes the analysis, ASB layout, per-platform specialization
+assignments, generated module table, and capacity diagnostics.
 
 ## Construction descriptor helper
 
@@ -68,8 +70,9 @@ That callback contract is being verified rather than guessed.
   in-game validation.
 - The combined planner and construction descriptor helper reuse Advanced
   Station Builder modules and track construction; that mod must be installed.
-- The maximum platform count must currently be supplied by the caller; dynamic
-  discovery from installed station mods is not implemented yet.
+- The physical platform count is derived from the ASB layout for the selected
+  settings. A separate global limit contributed by unrelated station mods is
+  not discovered automatically yet; callers may pass a stricter limit.
 - There is no construction-menu entry or GUI for choosing the range yet.
 - Side-building selection, automatic 320 m / large-building defaults, and
   preservation of all construction parameters have not yet been connected to
