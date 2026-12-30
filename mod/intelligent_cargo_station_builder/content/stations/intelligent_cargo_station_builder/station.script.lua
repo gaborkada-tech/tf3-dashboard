@@ -70,6 +70,16 @@ local function cargoTemplateFn(captureParams, params)
     local radius = BASE_CARGO_RADIUS * multiplier
 
     local plan = stationPlan.build(center, radius, buildParams, layout.CARGO)
+    print(string.format(
+        "Intelligent Cargo Station: center=(%.1f, %.1f), radius=%.1f m, industries=%d, towns=%d, terminals=%d, platforms=%d/%d.",
+        center.x, center.y, radius,
+        plan.analysis.counts.industries,
+        plan.analysis.counts.towns,
+        plan.platformPlan.requiredPlatforms,
+        plan.platformPlan.allocatedPlatforms,
+        plan.diagnostics.availablePlatforms
+    ))
+
     if not plan.fits then
         print(string.format(
             "Intelligent Cargo Station: platform capacity short by %d; required %d, available %d.",
