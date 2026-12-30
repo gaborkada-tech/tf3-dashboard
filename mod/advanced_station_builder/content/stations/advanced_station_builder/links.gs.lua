@@ -5,6 +5,9 @@ function data()
 		updateScript = {
 			fileName = "links.script@update",
 		},
+		handleEventScript = {
+			fileName = "links.script@handleEvent",
+		},
 		guiHandleEventScript = {
 			fileName = "links.script@guiHandleEvent",
 		},
