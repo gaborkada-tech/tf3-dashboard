@@ -1,0 +1,13 @@
+{
+    "modId": "intelligent_cargo_station_builder",
+    "revision": 1,
+    "severityAdd": "None",
+    "severityRemove": "None",
+    "cosmetic": false,
+    "visible": true,
+    "dependencies": null,
+    "incompatibilities": null,
+    "runScript": {
+        "fileName": "intelligent_cargo_station_builder::mod.script@runFn"
+    }
+}
