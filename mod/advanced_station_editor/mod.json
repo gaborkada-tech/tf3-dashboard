@@ -1,0 +1,31 @@
+{
+  "dependencies": null,
+  "incompatibilities": null,
+  "modId": "advanced_station_editor",
+  "options": null,
+  "params": [
+    {
+      "key": "aseYearFilter",
+      "name": "ase_year_filter_name",
+      "tooltip": "ase_year_filter_tooltip",
+      "uiType": "CheckBox",
+      "values": [
+        "ase_year_filter_no",
+        "ase_year_filter_yes"
+      ],
+      "defaultIndex": 2
+    }
+  ],
+  "postRunScript": {
+    "fileName": ""
+  },
+  "preRunScript": {
+    "fileName": ""
+  },
+  "revision": 101,
+  "runScript": {
+    "fileName": ""
+  },
+  "severityAdd": "Warning",
+  "severityRemove": "Warning"
+}
