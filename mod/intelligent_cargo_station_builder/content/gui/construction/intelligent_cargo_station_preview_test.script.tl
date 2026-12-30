@@ -56,8 +56,8 @@ local function hook(_replacementApi : ReactReplacementApi)
                         return api.gui.fireGuiScriptEvent(EVENT_ID, EVENT_NAME, payload)
                     end)
                     log.message("Intelligent Cargo Station Builder: preview test event send; recipe="
-                        .. tostring(recipeName) .. "; fired=" .. tostring(fired)
-                        .. "; result=" .. tostring(result))
+                        .. tostring(recipeName) .. "; id=" .. EVENT_ID
+                        .. "; fired=" .. tostring(fired) .. "; result=" .. tostring(result))
                 end
                 return originalOnHover(p, entity, ...)
             end
