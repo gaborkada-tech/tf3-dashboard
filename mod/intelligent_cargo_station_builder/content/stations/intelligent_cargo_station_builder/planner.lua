@@ -1,5 +1,5 @@
 -- Spatial cargo demand analysis for game build 40444.
--- Returns raw cargo IDs; platform specialization mapping is a separate layer.
+-- Keeps facility-level cargo flows; platform specialization is resolved by a separate layer.
 
 local planner = {}
 
@@ -38,6 +38,13 @@ local function stockCargo(stock, target, seen)
     end
 end
 
+local function yearlyValue(fn, stockListEntity, cargoId)
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, stockListEntity, cargoId)
+    if ok and type(value) == "number" then return value end
+    return nil
+end
+
 local function industryNeeds(entity)
     local industry = component(entity, api.type.ComponentType.INDUSTRY)
     if not industry or not industry.stockList or industry.stockList < 0 then return nil end
@@ -53,6 +60,7 @@ local function industryNeeds(entity)
         end
     end
 
+    -- Rules cover cases where a production chain has alternative inputs or outputs.
     local ok, ruleInputs, ruleOutputs = pcall(
         api.engine.util.getInputsOutputsFromRules, industry.stockList
     )
@@ -61,22 +69,62 @@ local function industryNeeds(entity)
             for _, cargoId in pairs(group or {}) do appendUnique(inputs, inputSeen, cargoId) end
         end
         for _, group in pairs(ruleOutputs or {}) do
-            for _, cargoId in pairs(group or {}) do appendUnique(outputs, outputSeen, cargoId) end
+            for cargoId in pairs(group or {}) do appendUnique(outputs, outputSeen, cargoId) end
         end
     end
-    return { entity = entity, inputs = inputs, outputs = outputs }
+
+    local inputFlows, outputFlows = {}, {}
+    for _, cargoId in ipairs(inputs) do
+        inputFlows[#inputFlows + 1] = {
+            cargoType = cargoId,
+            maxPerYear = yearlyValue(api.engine.util.getCargoMaxConsumptionPerYear,
+                industry.stockList, cargoId),
+        }
+    end
+    for _, cargoId in ipairs(outputs) do
+        outputFlows[#outputFlows + 1] = {
+            cargoType = cargoId,
+            maxPerYear = yearlyValue(api.engine.util.getCargoMaxProductionPerYear,
+                industry.stockList, cargoId),
+        }
+    end
+
+    return {
+        entity = entity,
+        stockList = industry.stockList,
+        inputs = inputs,
+        outputs = outputs,
+        inputFlows = inputFlows,
+        outputFlows = outputFlows,
+    }
 end
 
 local function townNeeds(entity)
     local town = component(entity, api.type.ComponentType.TOWN)
     if not town then return nil end
-    local needs, seen = {}, {}
-    for _, district in pairs(town.cargoNeeds or {}) do
+    local needs, seen, byDistrict = {}, {}, {}
+    for districtIndex, district in pairs(town.cargoNeeds or {}) do
+        local districtNeeds = {}
         for _, need in pairs(district or {}) do
-            if type(need) == "table" then appendUnique(needs, seen, need[1]) end
+            if type(need) == "table" then
+                local cargoId, amount = need[1], need[2]
+                appendUnique(needs, seen, cargoId)
+                if type(cargoId) == "number" and cargoId > 0 then
+                    districtNeeds[#districtNeeds + 1] = {
+                        cargoType = cargoId,
+                        amount = type(amount) == "number" and amount or nil,
+                    }
+                end
+            end
+        end
+        if #districtNeeds > 0 then
+            byDistrict[#byDistrict + 1] = {
+                district = districtIndex,
+                needs = districtNeeds,
+            }
         end
     end
-    return { entity = entity, needs = needs }
+    return { entity = entity, needs = needs, needsByDistrict = byDistrict }
 end
 
 function planner.analyze(center, radius)
