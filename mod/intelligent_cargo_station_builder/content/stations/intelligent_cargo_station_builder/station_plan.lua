@@ -43,6 +43,12 @@ local function addLargeCargoSideBuildings(plan, layout)
     plan.sides = sides
 end
 
+function stationPlan.addLargeCargoSideBuildings(plan)
+    local layout = require "advanced_station_builder::/stations/advanced_station_builder/layout.lua"
+    addLargeCargoSideBuildings(plan, layout)
+    return plan
+end
+
 function stationPlan.build(center, radius, params, kind, maxPlatforms)
     assert(type(params) == "table", "construction params are required")
     assert(maxPlatforms == nil or (type(maxPlatforms) == "number" and maxPlatforms >= 0),
@@ -61,7 +67,7 @@ function stationPlan.build(center, radius, params, kind, maxPlatforms)
 
     local analysis = planner.plan(center, radius)
     local layoutPlan = layout.plan(kind or layout.CARGO, params)
-    addLargeCargoSideBuildings(layoutPlan, layout)
+    stationPlan.addLargeCargoSideBuildings(layoutPlan)
 
     -- Count the cargo platforms actually produced by this layout/settings
     -- combination. This automatically accounts for track count, passthrough
