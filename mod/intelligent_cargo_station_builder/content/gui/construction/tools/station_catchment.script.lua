@@ -98,9 +98,11 @@ local function inspect(entity)
     end
 
     local rows, industryCount, warehouseCount, townBuildingCount, ignored = {}, 0, 0, 0, 0
+    local townDemandByCargo = {}
     for _, catchable in ipairs(array(catchables)) do
         local industry = component(catchable, api.type.ComponentType.INDUSTRY)
         local warehouse = nil
+        local townBuilding = nil
         local kind, stockList
         if industry ~= nil then
             kind = "industry"
@@ -113,8 +115,10 @@ local function inspect(entity)
                 stockList = warehouse.stockList
                 warehouseCount = warehouseCount + 1
             else
-                local townBuilding = component(catchable, api.type.ComponentType.TOWN_BUILDING)
+                townBuilding = component(catchable, api.type.ComponentType.TOWN_BUILDING)
                 if townBuilding ~= nil then
+                    kind = "town-building"
+                    stockList = townBuilding.stockList
                     townBuildingCount = townBuildingCount + 1
                 else
                     ignored = ignored + 1
@@ -128,10 +132,21 @@ local function inspect(entity)
             if stockComponent ~= nil then
                 for _, stock in ipairs(array(stockComponent.stocks)) do
                     local cargoId = stock.cargoType
+                    local stockType = stockKind(stock.type)
                     local name, classes = cargoNameAndClasses(cargoId)
                     cargoRows[#cargoRows + 1] = string.format(
-                        "%s:%s(id=%s;classes=%s)", stockKind(stock.type), name, tostring(cargoId), classes
+                        "%s:%s(id=%s;classes=%s)", stockType, name, tostring(cargoId), classes
                     )
+                    -- A town building's InputStock is direct evidence that this
+                    -- catchment building accepts the cargo. Do not infer demand
+                    -- from the station-to-town association or town-wide totals.
+                    if kind == "town-building" and stockType == "input" and cargoId ~= nil then
+                        townDemandByCargo[cargoId] = townDemandByCargo[cargoId] or {
+                            name = name, classes = classes, buildings = {}
+                        }
+                        townDemandByCargo[cargoId].buildings[#townDemandByCargo[cargoId].buildings + 1] =
+                            tostring(catchable)
+                    end
                 end
             else
                 cargoRows[#cargoRows + 1] = "stock-list-unavailable"
@@ -146,50 +161,31 @@ local function inspect(entity)
         end
     end
 
-    -- The station-to-town map is also used by the dashboard export.
-    -- The API returns the town window's supplied / needed values per cargo type.
-    local townId, townName, townSupplyRows = nil, "", {}
-    pcall(function()
-        local stationToTown = api.engine.system.stationSystem.getStation2TownMap()
-        townId = stationToTown and stationToTown[entity] or nil
-    end)
-    if townId ~= nil then
-        pcall(function() townName = api.engine.util.getEntityName(townId) or "" end)
-        local okSupply, supply = pcall(
-            api.engine.system.townBuildingSystem.getCargoSupplyAndLimit, townId
+    local demandRows = {}
+    for cargoId, demand in pairs(townDemandByCargo) do
+        table.sort(demand.buildings)
+        demandRows[#demandRows + 1] = string.format(
+            "%s(id=%s;classes=%s;catchmentBuildings=%d;buildingEntities=[%s])",
+            demand.name, tostring(cargoId), demand.classes, #demand.buildings,
+            table.concat(demand.buildings, ",")
         )
-        if okSupply and supply ~= nil then
-            for cargoId, values in pairs(supply) do
-                local pair = array(values)
-                local name, classes = cargoNameAndClasses(cargoId)
-                townSupplyRows[#townSupplyRows + 1] = string.format(
-                    "%s(id=%s;classes=%s;supply=%s;needed=%s)",
-                    name, tostring(cargoId), classes, tostring(pair[1]), tostring(pair[2])
-                )
-            end
-            table.sort(townSupplyRows)
-        else
-            townSupplyRows[#townSupplyRows + 1] = "town-cargo-supply-unavailable:" .. tostring(supply)
-        end
-    else
-        townSupplyRows[#townSupplyRows + 1] = "station-town-mapping-unavailable"
     end
-
     table.sort(rows)
+    table.sort(demandRows)
     local report = {
         string.format(
-            "Intelligent Cargo Station: catchment BEGIN; station=%s; construction=%s; catchables=%d; industries=%d; warehouses=%d; townBuildings=%d; ignored=%d; town=%s(%s)",
+            "Intelligent Cargo Station: catchment BEGIN; station=%s; construction=%s; catchables=%d; industries=%d; warehouses=%d; townBuildings=%d; ignored=%d; townDemandCargoTypes=%d",
             tostring(entity), tostring(con), #array(catchables), industryCount, warehouseCount,
-            townBuildingCount, ignored, tostring(townId), tostring(townName)
+            townBuildingCount, ignored, #demandRows
         )
     }
     for _, row in ipairs(rows) do
         report[#report + 1] = "Intelligent Cargo Station: catchment item; " .. row
     end
-    for _, row in ipairs(townSupplyRows) do
-        report[#report + 1] = "Intelligent Cargo Station: town cargo demand; " .. row
+    for _, row in ipairs(demandRows) do
+        report[#report + 1] = "Intelligent Cargo Station: town catchment demand; " .. row
     end
-    report[#report + 1] = "Intelligent Cargo Station: catchment END; read-only; no station changes were made."
+    report[#report + 1] = "Intelligent Cargo Station: catchment END; read-only; demand is based only on TOWN_BUILDING InputStock entries; no station changes were made."
     local fullReport = table.concat(report, "\\n")
     if ops ~= nil and type(ops.logAlways) == "function" then
         local logOk = pcall(ops.logAlways, "icsb-catchment-report-" .. tostring(entity), fullReport)
@@ -209,7 +205,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             return {
                 param = {
                     recipe = constructionReactUtil.SimpleTooltipRecipe,
-                    param = { message = { message = "List catchment industries, warehouses, town buildings and town cargo supply/needs (read-only)." } },
+                    param = { message = { message = "List catchment industries, warehouses and town-building cargo receivers (read-only)." } },
                 },
             }
         end,
@@ -230,7 +226,7 @@ M.getDefinition_catchment = function(constructionDefinition, _repository, _param
         icon = { icon = icon, lockedIcon = icon },
         previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
         name = "Inspect station catchment",
-        description = "List catchment industries, warehouses and town cargo supply/needs. Read-only.",
+        description = "List catchment industries, warehouses and town-building cargo receivers. Read-only.",
         action = "ACTION_CUSTOM",
         availability = { yearFrom = 0, yearTo = 0 },
         params = {},
