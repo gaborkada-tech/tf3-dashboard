@@ -127,9 +127,13 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
         filter = function(entity) return resolve(entity) ~= nil end,
         onHover = function(_params, entity)
             if resolve(entity) == nil then return nil end
+            -- The selector recipe expects the tooltip recipe nested under "param".
+            -- ASE uses the same wrapper shape: return { param = tooltip(...) }.
             return {
-                recipe = constructionReactUtil.SimpleTooltipRecipe,
-                param = { message = { message = "Inspect this built cargo station (no changes)." } },
+                param = {
+                    recipe = constructionReactUtil.SimpleTooltipRecipe,
+                    param = { message = { message = "Inspect this built cargo station (no changes)." } },
+                },
             }
         end,
         onSelect = function(_params, entity)
