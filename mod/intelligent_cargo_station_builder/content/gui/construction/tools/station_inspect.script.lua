@@ -107,17 +107,28 @@ local function inspect(entity)
     end
 
     -- Keep the BEGIN header first; sort only module rows for stable logs.
+    -- Send the complete report as ONE logAlways entry: ASE throttles that channel
+    -- to eight entries per second, so emitting every module separately truncates it.
     local header = lines[1]
     local body = {}
     for i = 2, #lines do body[#body + 1] = lines[i] end
     table.sort(body)
-    emit(header)
-    for _, line in ipairs(body) do emit(line) end
-    emit(string.format(
+    local report = { header }
+    for _, line in ipairs(body) do report[#report + 1] = line end
+    report[#report + 1] = string.format(
         "Intelligent Cargo Station: cargo platform counts; universal=%d; liquid=%d; bulk=%d; flatbed=%d; goods=%d",
         counts.universal, counts.liquid, counts.bulk, counts.flatbed, counts.goods
-    ))
-    emit("Intelligent Cargo Station: inspection END; no station changes were made.")
+    )
+    report[#report + 1] = "Intelligent Cargo Station: inspection END; no station changes were made."
+
+    local fullReport = table.concat(report, "\\n")
+    if ops ~= nil and type(ops.logAlways) == "function" then
+        local logOk = pcall(ops.logAlways,
+            "icsb-inspect-report-" .. tostring(conEntity), fullReport)
+        if not logOk then print(fullReport) end
+    else
+        print(fullReport)
+    end
 end
 
 local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
