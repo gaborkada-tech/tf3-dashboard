@@ -1,0 +1,15 @@
+{
+  "archives": null,
+  "files": [
+    "live_range.gs.lua",
+    "live_range.lua",
+    "live_range.script.lua",
+    "mod.script.lua",
+    "range_panel.css.lua",
+    "range_panel.res.lua",
+    "range_panel.script.lua",
+    "station_panel.res.lua",
+    "station_panel.script.lua",
+    "maintenance_panel.res.lua"
+  ]
+}

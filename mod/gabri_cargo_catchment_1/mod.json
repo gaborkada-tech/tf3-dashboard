@@ -1,0 +1,19 @@
+{
+  "modId": "gabri_cargo_catchment_1",
+  "revision": 39,
+  "dependencies": null,
+  "incompatibilities": null,
+  "options": null,
+  "params": null,
+  "preRunScript": {
+    "fileName": ""
+  },
+  "runScript": {
+    "fileName": "gabri_cargo_catchment_1::/mod.script@runFn"
+  },
+  "postRunScript": {
+    "fileName": ""
+  },
+  "severityAdd": "None",
+  "severityRemove": "Warning"
+}
