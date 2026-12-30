@@ -15,10 +15,12 @@ in-game construction tool.
 - Collects maximum yearly consumption/production values where the engine
   utility provides them.
 - Reads town cargo needs separately for each district.
-- Converts each facility's cargo types into required station specializations
-  and counts one terminal per facility and specialization.
-- Reports cargo classes that could not be mapped instead of silently assigning
-  them to a potentially incorrect platform type.
+- Resolves each `CargoClassId` through `api.res.cargoClassRep` and uses the
+  resource's `tag` to map known classes to Liquid, Bulk, Flatbed, and Goods.
+- Counts one terminal per facility and required specialization; multiple cargo
+  types of the same specialization at one facility count as one terminal.
+- Reports unknown/custom cargo classes instead of silently assigning them to a
+  potentially incorrect platform type.
 
 ## Calling the planner
 
@@ -31,9 +33,9 @@ cargo classes.
 
 ## Known limitations
 
-- The cargo-class-to-specialization mapping is based on the class identifiers
-  exposed by CargoUtil and still needs in-game validation against all cargo
-  types and mods.
+- The resource-tag mapping is structurally based on the 40444 TealDef API, but
+  the actual tags used by every vanilla and modded cargo class still need
+  in-game validation.
 - Platform limits are not yet discovered dynamically from installed mods.
 - There is no construction-menu entry or GUI for choosing the range yet.
 - It does not yet generate station modules, side buildings, station tracks, or
