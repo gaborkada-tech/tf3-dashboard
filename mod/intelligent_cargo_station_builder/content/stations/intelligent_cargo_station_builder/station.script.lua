@@ -18,24 +18,47 @@ local function copy(source)
     return result
 end
 
+local function callMouseMethod(mouse, methodName)
+    local method = mouse and mouse[methodName]
+    if type(method) ~= "function" then
+        return false, "missing api.gui.mouse." .. methodName
+    end
+
+    -- Mouse is a record in the 40444 GUI API. Depending on the Lua binding,
+    -- record methods may be exposed as bound functions or as methods needing
+    -- the record as their first argument. Try the explicit receiver first.
+    local ok, value = pcall(method, mouse)
+    if ok then return true, value end
+
+    local fallbackOk, fallbackValue = pcall(method)
+    if fallbackOk then return true, fallbackValue end
+    return false, tostring(value) .. "; no-receiver call: " .. tostring(fallbackValue)
+end
+
 local function placementCenter()
     local mouse = api and api.gui and api.gui.mouse
-    if not mouse or type(mouse.hasTerrainPosition) ~= "function"
-        or type(mouse.getTerrainPosition) ~= "function" then
+    if not mouse then
+        print("Intelligent Cargo Station: api.gui.mouse is unavailable in the template callback.")
         return nil
     end
 
-    local ok, available = pcall(mouse.hasTerrainPosition)
-    if not ok or not available then return nil end
-
-    local positionOk, x, y = pcall(function()
-        local position = mouse.getTerrainPosition()
-        return position.x, position.y
-    end)
-    if not positionOk or type(x) ~= "number" or type(y) ~= "number" then
+    local availableOk, available = callMouseMethod(mouse, "hasTerrainPosition")
+    if not availableOk then
+        print("Intelligent Cargo Station: hasTerrainPosition failed: " .. tostring(available))
         return nil
     end
-    return { x = x, y = y }
+    if not available then return nil end
+
+    local positionOk, position = callMouseMethod(mouse, "getTerrainPosition")
+    if not positionOk then
+        print("Intelligent Cargo Station: getTerrainPosition failed: " .. tostring(position))
+        return nil
+    end
+    if not position or type(position.x) ~= "number" or type(position.y) ~= "number" then
+        print("Intelligent Cargo Station: getTerrainPosition returned an invalid Vec3f.")
+        return nil
+    end
+    return { x = position.x, y = position.y }
 end
 
 local function stationParams(params)
