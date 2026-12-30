@@ -161,4 +161,14 @@ function planner.analyze(center, radius)
     return result
 end
 
+-- Complete analysis pipeline: spatial discovery followed by facility-level terminal planning.
+function planner.plan(center, radius)
+    local analysis = planner.analyze(center, radius)
+    local terminalPlan = require(
+        "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/terminal_plan.lua"
+    )
+    analysis.terminalPlan = terminalPlan.build(analysis)
+    return analysis
+end
+
 return planner
