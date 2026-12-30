@@ -2,39 +2,48 @@
 
 Target game build: **40444**
 
-This is the first development revision of a separate rail-cargo station builder.
-It adds a non-invasive analysis core and intentionally does not replace the
-base modular-station scripts.
+A separate development mod for planning rail-cargo station capacity from nearby
+industries and towns. This is still a development prototype, not a finished
+in-game construction tool.
 
-## Current contents
+## Current analysis core
 
-- Spatial search for INDUSTRY and TOWN components using the engine octree.
-- Exact radius filtering using entity bounding-volume centers.
-- Industry input/output cargo IDs from StockList stocks, supplemented by
-  UtilStock.getInputsOutputsFromRules.
-- Town cargo demand IDs from residential, commercial and industrial district
-  needs.
-- Facility-level results, so multiple cargo types at one facility can later be
-  grouped into one terminal per required platform specialization.
+- Searches nearby INDUSTRY and TOWN components through the engine octree.
+- Filters results by the exact configured radius using bounding-volume centers.
+- Reads industry input/output cargo types from StockList stocks and production
+  rules.
+- Collects maximum yearly consumption/production values where the engine
+  utility provides them.
+- Reads town cargo needs separately for each district.
+- Converts each facility's cargo types into required station specializations
+  and counts one terminal per facility and specialization.
+- Reports cargo classes that could not be mapped instead of silently assigning
+  them to a potentially incorrect platform type.
 
-## Important status
-
-Revision 1 is an **analysis-core prototype**, not yet the complete in-game
-station-building workflow. It does not yet expose a construction-menu entry,
-derive cargo-class-to-platform specialization mappings, calculate a modded
-platform limit, or generate/replace station modules. Those parts must be added
-before this can be called a finished usable builder.
-
-The module is designed to preserve compatibility: it does not overwrite the
-Advanced Station Builder or Editor scripts, and it does not replace existing
-construction parameter tables. Future construction updates must retain
-maranggCargoRangeMultiplier and every other existing parameter.
-
-## Calling the analyzer
+## Calling the planner
 
     local planner = require "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/planner.lua"
-    local result = planner.analyze({ x = worldX, y = worldY }, searchRadius)
+    local result = planner.plan({ x = worldX, y = worldY }, searchRadius)
 
-The result contains industries, towns, and counts. Each industry record has
-inputs and outputs cargo ID arrays; each town record has a needs array of cargo
-IDs.
+The result contains the discovered facilities and `terminalPlan`, including
+facility-level terminal requirements, totals by specialization, and unresolved
+cargo classes.
+
+## Known limitations
+
+- The cargo-class-to-specialization mapping is based on the class identifiers
+  exposed by CargoUtil and still needs in-game validation against all cargo
+  types and mods.
+- Platform limits are not yet discovered dynamically from installed mods.
+- There is no construction-menu entry or GUI for choosing the range yet.
+- It does not yet generate station modules, side buildings, station tracks, or
+  passthrough tracks.
+- Existing cargo stations are not yet expandable through this mod.
+
+## Compatibility rules
+
+The mod does not overwrite Advanced Station Builder or Advanced Station Editor
+scripts. When construction integration is added, all existing construction
+parameters must be copied forward, including
+`maranggCargoRangeMultiplier` from gabri_cargo_catchment_1 and parameters
+belonging to other mods. Only explicitly changed keys should be replaced.
