@@ -29,6 +29,18 @@
             },
             "loadBefore": true,
             "optional": false
+        },
+        {
+            "mod": {
+                "modId": "advanced_station_editor",
+                "revisionMin": 4,
+                "revisionMax": -1
+            },
+            "modInfo": {
+                "displayName": "Advanced Station Editor"
+            },
+            "loadBefore": true,
+            "optional": false
         }
     ],
     "incompatibilities": null,
