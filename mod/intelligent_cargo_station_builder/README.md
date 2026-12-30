@@ -64,10 +64,11 @@ The actual track edges, throat and signals remain delegated to ASB's
 ## In-game construction entry
 
 The `cargo_station.metacon.tl` entry reuses the Advanced Station Builder cargo
-menu definition and routes its template callback to this mod. The menu defaults
-to 320 m (eight 40 m sections), a large main building, and a cargo-range slider
-using the compatible `maranggCargoRangeMultiplier` parameter (0.25x–10x,
-default 2x).
+menu definition and routes its template callback to this mod. The menu defaults to 320 m (eight 40 m sections) and exposes a cargo-range
+slider using the compatible `maranggCargoRangeMultiplier` parameter
+(0.25x–10x, default 2x). Building controls are intentionally hidden:
+construction always uses a centered large main building with its matching
+cargo side buildings.
 
 The callback reads the current terrain cursor through
 `api.gui.mouse.hasTerrainPosition()` and `getTerrainPosition()`. It uses a
