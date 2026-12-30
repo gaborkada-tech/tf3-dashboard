@@ -97,7 +97,7 @@ local function inspect(entity)
         return
     end
 
-    local rows, industryCount, warehouseCount, ignored = {}, 0, 0, 0
+    local rows, industryCount, warehouseCount, townBuildingCount, ignored = {}, 0, 0, 0, 0
     for _, catchable in ipairs(array(catchables)) do
         local industry = component(catchable, api.type.ComponentType.INDUSTRY)
         local warehouse = nil
@@ -113,7 +113,12 @@ local function inspect(entity)
                 stockList = warehouse.stockList
                 warehouseCount = warehouseCount + 1
             else
-                ignored = ignored + 1
+                local townBuilding = component(catchable, api.type.ComponentType.TOWN_BUILDING)
+                if townBuilding ~= nil then
+                    townBuildingCount = townBuildingCount + 1
+                else
+                    ignored = ignored + 1
+                end
             end
         end
 
@@ -121,7 +126,7 @@ local function inspect(entity)
             local stockComponent = component(stockList, api.type.ComponentType.STOCK_LIST)
             local cargoRows = {}
             if stockComponent ~= nil then
-                for stockIndex, stock in ipairs(array(stockComponent.stocks)) do
+                for _, stock in ipairs(array(stockComponent.stocks)) do
                     local cargoId = stock.cargoType
                     local name, classes = cargoNameAndClasses(cargoId)
                     cargoRows[#cargoRows + 1] = string.format(
@@ -141,15 +146,48 @@ local function inspect(entity)
         end
     end
 
+    -- The station-to-town map is also used by the dashboard export.
+    -- The API returns the town window's supplied / needed values per cargo type.
+    local townId, townName, townSupplyRows = nil, "", {}
+    pcall(function()
+        local stationToTown = api.engine.system.stationSystem.getStation2TownMap()
+        townId = stationToTown and stationToTown[entity] or nil
+    end)
+    if townId ~= nil then
+        pcall(function() townName = api.engine.util.getEntityName(townId) or "" end)
+        local okSupply, supply = pcall(
+            api.engine.system.townBuildingSystem.getCargoSupplyAndLimit, townId
+        )
+        if okSupply and supply ~= nil then
+            for cargoId, values in pairs(supply) do
+                local pair = array(values)
+                local name, classes = cargoNameAndClasses(cargoId)
+                townSupplyRows[#townSupplyRows + 1] = string.format(
+                    "%s(id=%s;classes=%s;supply=%s;needed=%s)",
+                    name, tostring(cargoId), classes, tostring(pair[1]), tostring(pair[2])
+                )
+            end
+            table.sort(townSupplyRows)
+        else
+            townSupplyRows[#townSupplyRows + 1] = "town-cargo-supply-unavailable:" .. tostring(supply)
+        end
+    else
+        townSupplyRows[#townSupplyRows + 1] = "station-town-mapping-unavailable"
+    end
+
     table.sort(rows)
     local report = {
         string.format(
-            "Intelligent Cargo Station: catchment BEGIN; station=%s; construction=%s; catchables=%d; industries=%d; warehouses=%d; ignored=%d",
-            tostring(entity), tostring(con), #array(catchables), industryCount, warehouseCount, ignored
+            "Intelligent Cargo Station: catchment BEGIN; station=%s; construction=%s; catchables=%d; industries=%d; warehouses=%d; townBuildings=%d; ignored=%d; town=%s(%s)",
+            tostring(entity), tostring(con), #array(catchables), industryCount, warehouseCount,
+            townBuildingCount, ignored, tostring(townId), tostring(townName)
         )
     }
     for _, row in ipairs(rows) do
         report[#report + 1] = "Intelligent Cargo Station: catchment item; " .. row
+    end
+    for _, row in ipairs(townSupplyRows) do
+        report[#report + 1] = "Intelligent Cargo Station: town cargo demand; " .. row
     end
     report[#report + 1] = "Intelligent Cargo Station: catchment END; read-only; no station changes were made."
     local fullReport = table.concat(report, "\\n")
