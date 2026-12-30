@@ -1,0 +1,13 @@
+{
+    "modId": "advanced_station_builder",
+    "revision": 4,
+    "severityAdd": "None",
+    "severityRemove": "None",
+    "cosmetic": false,
+    "visible": true,
+    "dependencies": null,
+    "incompatibilities": null,
+    "runScript": {
+        "fileName": "advanced_station_builder::mod.script@runFn"
+    }
+}
