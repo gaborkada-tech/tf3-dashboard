@@ -39,10 +39,13 @@ local function placementCenter()
 end
 
 local function stationParams(params)
-    -- Keep the building choice and position selected in the ASB-derived menu.
-    -- station_plan.lua adds side buildings only when the selected choice is
-    -- Large; all other building layouts are generated directly by ASB.
-    return copy(params)
+    -- The UI intentionally exposes no building selector: always use the
+    -- large main building centered along the platforms. station_plan.lua adds
+    -- the matching cargo side buildings for this ASB layout.
+    local result = copy(params)
+    result.buildingChoice = 4
+    result.buildingPosition = 2
+    return result
 end
 
 local function cargoTemplateFn(captureParams, params)
