@@ -47,14 +47,21 @@ local function component(entity, componentType)
     return nil
 end
 
-local function cargoName(cargoId)
-    if cargoId == nil then return "unknown" end
+local function cargoNameAndClasses(cargoId)
+    if cargoId == nil then return "unknown", "unknown" end
     local name = tostring(cargoId)
+    local classes = {}
     pcall(function()
         local cargo = api.res.cargoTypeRep.get(cargoId)
         if cargo and cargo.name and cargo.name ~= "" then name = tostring(cargo.name) end
+        if cargo then
+            for _, className in ipairs(array(cargo.cargoClasses)) do
+                classes[#classes + 1] = tostring(className)
+            end
+        end
     end)
-    return name
+    table.sort(classes)
+    return name, (#classes > 0 and table.concat(classes, "+") or "none")
 end
 
 local function stockKind(value)
@@ -116,8 +123,9 @@ local function inspect(entity)
             if stockComponent ~= nil then
                 for stockIndex, stock in ipairs(array(stockComponent.stocks)) do
                     local cargoId = stock.cargoType
+                    local name, classes = cargoNameAndClasses(cargoId)
                     cargoRows[#cargoRows + 1] = string.format(
-                        "%s:%s(id=%s)", stockKind(stock.type), cargoName(cargoId), tostring(cargoId)
+                        "%s:%s(id=%s;classes=%s)", stockKind(stock.type), name, tostring(cargoId), classes
                     )
                 end
             else
