@@ -1563,6 +1563,16 @@ def api_supply_chain(q: dict) -> dict:
     """Rank the first possible receivers for every output of producer-only industries.
     The initial network plan uses straight-line map distance: a new save may not have any rail network yet.
     Later stages can replace this with actual buildable rail-route distance and capacity-aware fallback routing."""
+    _perf_start = time.perf_counter()
+    _perf_last = _perf_start
+    _perf_stages: list[dict] = []
+
+    def _perf_mark(name: str) -> None:
+        nonlocal _perf_last
+        _now = time.perf_counter()
+        _perf_stages.append({"stage": name, "ms": round((_now - _perf_last) * 1000, 1)})
+        _perf_last = _now
+
     gid = _gid()
     cargo_sid = one("""SELECT MAX(x.snapshot_id) sid FROM industry_cargo x
                        JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id=?""", (gid,))
@@ -1612,6 +1622,7 @@ def api_supply_chain(q: dict) -> dict:
                           WHERE snapshot_id=(SELECT MAX(x.snapshot_id) FROM town_cargo x
                             JOIN snapshot sx USING(snapshot_id) WHERE sx.game_id={int(gid)})""")
     town_stock_map = {(r["town_id"], r["cargo_id"]): r for r in town_stock}
+    _perf_mark("initial database reads")
 
     # Cargo booster needs are immediate stock targets, not annual consumption.
     # Read them from the same snapshot as industry_cargo and reserve the missing
@@ -1917,6 +1928,8 @@ def api_supply_chain(q: dict) -> dict:
                                  float(wagon.get("top_speed") or 0)) or None,
             "length_limit": 320,
         }
+
+    _perf_mark("indexes and rail model catalogue")
 
     # A rail line becomes an active supply route as soon as at least one rail vehicle is assigned.
     # Match the line's ordered stops to the source and receiver using station catchments/town IDs,
@@ -2731,7 +2744,9 @@ def api_supply_chain(q: dict) -> dict:
         } for source in port_sources.values()]
         port_debug["port_source_count"] = len(port_sources)
 
-        # Ship lines are active freight routes too. Match producer and receiver
+        _perf_mark("port source mapping")
+
+    # Ship lines are active freight routes too. Match producer and receiver
         # catchments on different stops, using only cargo configured on that line.
         # A warehouse is a valid receiving endpoint; its onward rail route remains
         # a separate active route and is not inferred from proximity.
@@ -3144,6 +3159,8 @@ def api_supply_chain(q: dict) -> dict:
             if (int(chain["source_id"]), int(chain["cargo_id"])) not in port_mapped_producer_cargos
         ]
 
+    _perf_mark("rail chains and active rail routes")
+
     # Cargo docks are physical transfer points even before a cargo ship line exists.
     # Passenger ship routes prove which cargo-capable stops are real ports and which
     # non-cargo stops are connected producers/receivers. Passenger capacity/load is
@@ -3522,11 +3539,23 @@ def api_supply_chain(q: dict) -> dict:
         } for lid in sorted(pax_line_ids)],
     }
     # Only unassigned routes remain in the potential-route list.
+    _perf_mark("ship recommendations and diagnostics")
+    _perf_total_ms = round((time.perf_counter() - _perf_start) * 1000, 1)
     return {"chains": chains, "active_routes": active_routes, "ship_recommendations": ship_recommendations, "summary": {
         "producers": len({c["source_id"] for c in chains}),
         "outputs": output_count, "destinations": destination_count,
         "active_routes": len(active_routes), "ship_recommendations": len(ship_recommendations),
-    }, "diagnostics": supply_chain_diagnostics, "ship_diagnostics": ship_diagnostics}
+    }, "diagnostics": supply_chain_diagnostics, "ship_diagnostics": ship_diagnostics,
+        "performance": {
+            "total_ms": _perf_total_ms,
+            "stages": _perf_stages,
+            "counts": {
+                "cargo_rows": len(cargo_rows), "town_supply_rows": len(town_supply),
+                "active_lines": len(active_lines), "active_vehicles": len(active_vehicles),
+                "chains": len(chains), "active_routes": len(active_routes),
+                "ship_recommendations": len(ship_recommendations),
+            },
+        }}
 
 
 def api_industry_history(q: dict) -> dict:
