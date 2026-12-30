@@ -4,6 +4,45 @@
 
 local stationPlan = {}
 
+-- ASB's menu normally couples its large main building with the Default
+-- building arrangement. The intelligent builder selects the large main
+-- building explicitly (buildingChoice=4), then restores the matching side
+-- buildings here so that the main building size does not depend on track count.
+local function addLargeCargoSideBuildings(plan, layout)
+    if not plan.settings.cargo or plan.settings.buildingSize ~= 3
+        or plan.settings.buildings ~= layout.SINGLE or #plan.mains ~= 1 then
+        return
+    end
+
+    local center = (plan.yMin + plan.yMax) / 2
+    local sides = layout.sideBuildings(plan.settings, plan.variant, center)
+    local half = plan.halfWidth
+    local low, high = center - half, center + half
+    for _, building in ipairs(sides) do
+        low = math.min(low, building.middle - building.half)
+        high = math.max(high, building.middle + building.half)
+    end
+
+    local shift = 0
+    if plan.settings.buildingPosition == layout.LEFT_END then
+        shift = plan.yMax - high
+    elseif plan.settings.buildingPosition == layout.RIGHT_END then
+        shift = plan.yMin - low
+    end
+
+    local main = plan.mains[1]
+    main.y = center + shift
+    -- Large main-building slot: SIZE_CODE[3] = 1 in ASB layout.lua.
+    main.id = 3400000 + 3000 * plan.firstRow + main.y + 1
+
+    for _, building in ipairs(sides) do
+        building.y = building.y + shift
+        building.middle = building.middle + shift
+        building.id = 3400000 + 3000 * plan.firstRow + building.y + building.code
+    end
+    plan.sides = sides
+end
+
 function stationPlan.build(center, radius, params, kind, maxPlatforms)
     assert(type(params) == "table", "construction params are required")
     assert(maxPlatforms == nil or (type(maxPlatforms) == "number" and maxPlatforms >= 0),
@@ -22,6 +61,7 @@ function stationPlan.build(center, radius, params, kind, maxPlatforms)
 
     local analysis = planner.plan(center, radius)
     local layoutPlan = layout.plan(kind or layout.CARGO, params)
+    addLargeCargoSideBuildings(layoutPlan, layout)
 
     -- Count the cargo platforms actually produced by this layout/settings
     -- combination. This automatically accounts for track count, passthrough
