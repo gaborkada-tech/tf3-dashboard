@@ -47,11 +47,13 @@ function menu.cargo()
     desc.description.description = _("Plans cargo platform specializations from nearby industries and town demand. Uses the Advanced Station Builder layout and passthrough tracks.")
     desc.menuCategory.categories[1].order = 3020
 
-    -- 320 m is eight 40 m sections. Keep ASB's Default building arrangement:
-    -- the callback forces a large main building while retaining its side buildings.
+    -- 320 m is eight 40 m sections. The large main building is the default;
+    -- station_plan.lua adds its matching cargo side buildings.
     for _, param in ipairs(desc.params or {}) do
         if param.key == "length" then
             param.defaultIndex = 7
+        elseif param.key == "buildingChoice" then
+            param.defaultIndex = 4
         end
     end
     desc.params[#desc.params + 1] = cargoRangeParam()
