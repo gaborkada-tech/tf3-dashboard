@@ -106,7 +106,6 @@ local function inspect(entity)
         end
     end
 
-    table.sort(lines)
     -- Keep the BEGIN header first; sort only module rows for stable logs.
     local header = lines[1]
     local body = {}
