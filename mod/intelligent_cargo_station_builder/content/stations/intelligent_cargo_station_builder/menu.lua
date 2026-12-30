@@ -47,13 +47,14 @@ function menu.cargo()
     desc.description.description = _("Plans cargo platform specializations from nearby industries and town demand. Uses the Advanced Station Builder layout and passthrough tracks.")
     desc.menuCategory.categories[1].order = 3020
 
-    -- 320 m is eight 40 m sections. The large main building is the default;
-    -- station_plan.lua adds its matching cargo side buildings.
-    for _, param in ipairs(desc.params or {}) do
+    -- 320 m is eight 40 m sections. Building size and position are fixed by
+    -- the callback: large main building, centered, with matching side buildings.
+    for i = #(desc.params or {}), 1, -1 do
+        local param = desc.params[i]
         if param.key == "length" then
             param.defaultIndex = 7
-        elseif param.key == "buildingChoice" then
-            param.defaultIndex = 4
+        elseif param.key == "buildingChoice" or param.key == "buildingPosition" then
+            table.remove(desc.params, i)
         end
     end
     desc.params[#desc.params + 1] = cargoRangeParam()
