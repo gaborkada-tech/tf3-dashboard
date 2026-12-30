@@ -195,7 +195,26 @@ return {
 	end,
 
 	guiHandleEvent = function(_userParams : table, _state : GameScriptStateReadOnly<LinksState>,
-			guiState : GameScriptState<LinksGuiState>, _src : string, _id : string, name : string, param : any) : any
+			guiState : GameScriptState<LinksGuiState>, src : string, id : string, name : string, param : any) : any
+		-- Temporary diagnostic: use this already-active GameScriptWithGui receiver to verify
+		-- that fireGuiScriptEvent reaches a real guiHandleEvent callback.
+		if name == "intelligentCargoStationBuilder.previewPosition" then
+			local position = type(param) == "table" and param.position or nil
+			local coordinates = "unavailable"
+			if type(position) == "table" then
+				coordinates = string.format("(%.3f, %.3f, %.3f)",
+					tostring(tonumber(position.x) or 0),
+					tostring(tonumber(position.y) or 0),
+					tostring(tonumber(position.z) or 0))
+			end
+			log.message("Advanced Station Builder: preview test event RECEIVED; src="
+				.. tostring(src) .. "; id=" .. tostring(id)
+				.. "; available=" .. tostring(type(param) == "table" and param.available == true)
+				.. "; position=" .. coordinates
+				.. "; reason=" .. tostring(type(param) == "table" and param.reason or nil)
+				.. "; recipe=" .. tostring(type(param) == "table" and param.recipe or nil))
+			return nil
+		end
 		if name ~= "builder.proposalApply" then
 			return nil
 		end
