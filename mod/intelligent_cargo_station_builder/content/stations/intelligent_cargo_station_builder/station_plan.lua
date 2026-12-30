@@ -1,12 +1,13 @@
 -- Combines nearby cargo analysis, terminal allocation and the ASB modular layout.
--- This is a planning API; construction-menu/template integration is a separate step.
+-- The physical platform count is derived from the actual layout rows, not a vanilla
+-- hard-coded limit. An optional caller limit can impose a stricter mod/config limit.
 
 local stationPlan = {}
 
 function stationPlan.build(center, radius, params, kind, maxPlatforms)
     assert(type(params) == "table", "construction params are required")
-    assert(type(maxPlatforms) == "number" and maxPlatforms >= 0,
-        "maxPlatforms must be supplied by the active station implementation")
+    assert(maxPlatforms == nil or (type(maxPlatforms) == "number" and maxPlatforms >= 0),
+        "maxPlatforms must be nil or a non-negative number")
 
     local planner = require(
         "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/planner.lua"
@@ -22,8 +23,17 @@ function stationPlan.build(center, radius, params, kind, maxPlatforms)
     local analysis = planner.plan(center, radius)
     local layoutPlan = layout.plan(kind or layout.CARGO, params)
 
-    local allocated = platformPlan.build(analysis.terminalPlan, maxPlatforms)
-    local modules, layoutPlatformCount = platformModules.build(
+    -- Count the cargo platforms actually produced by this layout/settings
+    -- combination. This automatically accounts for track count, passthrough
+    -- rows, building placement and the ASB grid-fit calculation.
+    local _, layoutPlatformCount = platformModules.build(layoutPlan, {})
+    local availablePlatforms = layoutPlatformCount
+    if maxPlatforms ~= nil then
+        availablePlatforms = math.min(availablePlatforms, math.floor(maxPlatforms))
+    end
+
+    local allocated = platformPlan.build(analysis.terminalPlan, availablePlatforms)
+    local modules, verifiedPlatformCount = platformModules.build(
         layoutPlan, allocated.specializationByPlatform
     )
 
@@ -32,17 +42,17 @@ function stationPlan.build(center, radius, params, kind, maxPlatforms)
         layout = layoutPlan,
         platformPlan = allocated,
         modules = modules,
-        layoutPlatformCount = layoutPlatformCount,
+        layoutPlatformCount = verifiedPlatformCount,
         fits = layoutPlan.fits and allocated.fits
-            and allocated.allocatedPlatforms <= layoutPlatformCount,
+            and allocated.allocatedPlatforms <= verifiedPlatformCount,
         diagnostics = {
             layoutProblem = layoutPlan.problem,
             requiredPlatforms = allocated.requiredPlatforms,
-            availablePlatforms = math.min(maxPlatforms, layoutPlatformCount),
+            availablePlatforms = availablePlatforms,
             allocatedPlatforms = allocated.allocatedPlatforms,
             capacityShortage = math.max(
                 allocated.capacityShortage,
-                allocated.allocatedPlatforms - layoutPlatformCount,
+                allocated.allocatedPlatforms - verifiedPlatformCount,
                 0
             ),
         },
