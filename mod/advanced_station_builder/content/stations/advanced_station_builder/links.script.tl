@@ -203,9 +203,9 @@ return {
 			local coordinates = "unavailable"
 			if type(position) == "table" then
 				coordinates = string.format("(%.3f, %.3f, %.3f)",
-					tostring(tonumber(position.x) or 0),
-					tostring(tonumber(position.y) or 0),
-					tostring(tonumber(position.z) or 0))
+					tonumber(position.x) or 0,
+					tonumber(position.y) or 0,
+					tonumber(position.z) or 0)
 			end
 			log.message("Advanced Station Builder: preview test event RECEIVED; src="
 				.. tostring(src) .. "; id=" .. tostring(id)
