@@ -2,9 +2,12 @@
 
 Target game build: **40444**
 
-A separate development mod for planning rail-cargo station capacity from nearby
-industries and towns. This is still a development prototype, not a finished
-in-game construction tool.
+A development mod for planning and constructing rail-cargo stations from nearby
+industries and towns. It currently provides an in-game cargo construction entry,
+but remains an early prototype that requires in-game validation.
+
+Required mods: Advanced Station Builder (revision 4 or newer) and
+gabri_cargo_catchment_1 (revision 39 or newer).
 
 ## Current analysis and planning core
 
@@ -87,8 +90,8 @@ menu's normal large-building option would otherwise choose a single building.
 - The resource-tag mapping is structurally based on the 40444 TealDef API, but
   the actual tags used by every vanilla and modded cargo class still need
   in-game validation.
-- The combined planner and construction descriptor helper reuse Advanced
-  Station Builder modules and track construction; that mod must be installed.
+- The planner and construction entry reuse Advanced Station Builder modules
+  and track construction; the dependency is declared in mod.json.
 - The physical platform count is derived from the ASB layout for the selected
   settings. A separate global limit contributed by unrelated station mods is
   not discovered automatically yet; callers may pass a stricter limit.
@@ -103,7 +106,8 @@ menu's normal large-building option would otherwise choose a single building.
   construction documentation and gabri_cargo_catchment_1 parameter contract,
   but the combined result needs in-game comparison with the visible catchment.
 - A separate global platform limit contributed by unrelated station mods is
-  not discovered automatically; callers may pass a stricter limit.
+  not discovered automatically; the physical limit is the count of cargo
+  platform rows in the ASB layout.
 - Existing cargo stations are not yet expandable through this mod.
 
 ## Compatibility rules
