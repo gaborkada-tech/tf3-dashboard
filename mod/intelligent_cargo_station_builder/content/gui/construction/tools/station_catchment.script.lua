@@ -209,7 +209,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             return {
                 param = {
                     recipe = constructionReactUtil.SimpleTooltipRecipe,
-                    param = { message = { message = "List industries and warehouses in this station's catchment (read-only)." } },
+                    param = { message = { message = "List catchment industries, warehouses, town buildings and town cargo supply/needs (read-only)." } },
                 },
             }
         end,
@@ -230,7 +230,7 @@ M.getDefinition_catchment = function(constructionDefinition, _repository, _param
         icon = { icon = icon, lockedIcon = icon },
         previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
         name = "Inspect station catchment",
-        description = "List catchment industries, warehouses and their input/output cargo types. Read-only.",
+        description = "List catchment industries, warehouses and town cargo supply/needs. Read-only.",
         action = "ACTION_CUSTOM",
         availability = { yearFrom = 0, yearTo = 0 },
         params = {},
