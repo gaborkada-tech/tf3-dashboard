@@ -1,7 +1,8 @@
 -- Temporary test hook for the GUI -> GameScriptWithGui event path.
 -- Wraps ASE selector hover callbacks without changing their original behavior.
 
-local EVENT_ID = ""
+-- The terrain cursor belongs to the main world-view GUI component.
+local EVENT_ID = "mainView"
 local EVENT_NAME = "intelligentCargoStationBuilder.previewPosition"
 local installed = false
 local sent = false
