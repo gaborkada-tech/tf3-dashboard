@@ -40,11 +40,10 @@ end
 
 local function stationParams(params)
     local result = copy(params)
-    -- ASB's Default arrangement creates its normal side buildings. Force the
-    -- large main building without switching to the Single-building option.
-    result.buildingChoice = nil
-    result.buildings = layout.DEFAULT
-    result.buildingSize = 3
+    -- Select ASB's large main building. station_plan.lua adds the matching
+    -- side-building modules without allowing ASB to downsize the main building
+    -- when the station has fewer than six tracks.
+    result.buildingChoice = 4
     return result
 end
 
