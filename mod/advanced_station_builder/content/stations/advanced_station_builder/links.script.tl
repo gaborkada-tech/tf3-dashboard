@@ -183,9 +183,17 @@ local unmarkWaited = 0
 local unmarkFor : {Built} = nil
 
 local subscribed = false
+local updateDiagnosticLogged = false
+local guiEventDiagnosticLogged = false
+
+log.message("Advanced Station Builder: links GameScript module loaded")
 
 return {
 	update = function(_userParams : table, state : GameScriptState<LinksState>, _dt : number) : any
+		if not updateDiagnosticLogged then
+			updateDiagnosticLogged = true
+			log.message("Advanced Station Builder: links update callback invoked")
+		end
 		if not subscribed then
 			subscribed = true
 			state:subscribeToNoEvents()
@@ -198,6 +206,11 @@ return {
 
 	guiHandleEvent = function(_userParams : table, _state : GameScriptStateReadOnly<LinksState>,
 			guiState : GameScriptState<LinksGuiState>, src : string, id : string, name : string, param : any) : any
+		if not guiEventDiagnosticLogged then
+			guiEventDiagnosticLogged = true
+			log.message("Advanced Station Builder: links guiHandleEvent invoked; src="
+				.. tostring(src) .. "; id=" .. tostring(id) .. "; name=" .. tostring(name))
+		end
 		-- Temporary diagnostic: use this already-active GameScriptWithGui receiver to verify
 		-- that fireGuiScriptEvent reaches a real guiHandleEvent callback.
 		if name == "intelligentCargoStationBuilder.previewPosition" then
