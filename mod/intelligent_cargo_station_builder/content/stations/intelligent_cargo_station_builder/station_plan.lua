@@ -66,12 +66,44 @@ function stationPlan.build(center, radius, params, kind, maxPlatforms)
     local layout = require "advanced_station_builder::/stations/advanced_station_builder/layout.lua"
 
     local analysis = planner.plan(center, radius)
-    local layoutPlan = layout.plan(kind or layout.CARGO, params)
+    local stationKind = kind or layout.CARGO
+
+    -- Choose the smallest track count that provides the number of platforms
+    -- required by nearby facilities. The station length remains controlled by
+    -- the existing length parameter and is not changed here.
+    local requiredPlatforms = math.max(1, tonumber(analysis.terminalPlan.totalTerminals) or 0)
+    local selectedParams = copy(params)
+    local selectedLayout = nil
+    for tracks = 1, layout.MAX_TRACKS[stationKind] do
+        local candidateParams = copy(params)
+        candidateParams.tracks = tracks
+        local candidateLayout = layout.plan(stationKind, candidateParams)
+        if candidateLayout.fits then
+            local count = 0
+            for _, row in ipairs(candidateLayout.rows) do
+                if row.kind == "platform" then count = count + 1 end
+            end
+            if count >= requiredPlatforms then
+                selectedParams.tracks = tracks
+                selectedLayout = candidateLayout
+                break
+            end
+        end
+    end
+
+    -- If the requested demand exceeds the station grid, use the widest valid
+    -- layout; the existing allocation logic will report the remaining shortage.
+    if not selectedLayout then
+        selectedParams.tracks = layout.widestTracks(stationKind, params)
+        selectedLayout = layout.plan(stationKind, selectedParams)
+    end
+
+    local layoutPlan = selectedLayout
     stationPlan.addLargeCargoSideBuildings(layoutPlan)
 
     -- Count the cargo platforms actually produced by this layout/settings
-    -- combination. This automatically accounts for track count, passthrough
-    -- rows, building placement and the ASB grid-fit calculation.
+    -- combination. This accounts for track count, passthrough rows, building
+    -- placement and the ASB grid-fit calculation.
     local _, layoutPlatformCount = platformModules.build(layoutPlan, {})
     local availablePlatforms = layoutPlatformCount
     if maxPlatforms ~= nil then
