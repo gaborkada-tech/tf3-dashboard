@@ -47,12 +47,47 @@ local function describeCaptureParams(value)
     return "type=table {" .. table.concat(keys, ", ") .. "}"
 end
 
+local previewReadDiagnosticLogged = false
+
 local function placementCenter(captureParams)
-    -- Construction template callbacks do not run in the GUI state, so
-    -- api.gui.mouse is not available here. Inspect the captured callback data
-    -- first; its exact 40444 shape is logged before implementing extraction.
-    print("Intelligent Cargo Station: captureParams: " .. describeCaptureParams(captureParams))
-    return nil
+    if not previewReadDiagnosticLogged then
+        previewReadDiagnosticLogged = true
+        print("Intelligent Cargo Station: captureParams: " .. describeCaptureParams(captureParams))
+    end
+
+    local ok, result, readError = pcall(function()
+        local scriptEntity = api.engine.system.gameScriptSystem.getEntityForGameScript(
+            "advanced_station_builder::/stations/advanced_station_builder/links.gs.lua"
+        )
+        if scriptEntity == nil then
+            return nil, "ASB GameScript entity not found"
+        end
+        local component = api.engine.getComponent(scriptEntity, api.type.ComponentType.GAME_SCRIPT)
+        if component == nil or type(component.state) ~= "table" then
+            return nil, "ASB GAME_SCRIPT component/state unavailable"
+        end
+        local position = component.state.previewPosition
+        if type(position) ~= "table"
+                or type(position.x) ~= "number"
+                or type(position.y) ~= "number"
+                or type(position.z) ~= "number" then
+            return nil, "previewPosition not stored in ASB GameScript state"
+        end
+        return { x = position.x, y = position.y, z = position.z }
+    end)
+
+    if not ok then
+        print("Intelligent Cargo Station: ASB preview state read failed: " .. tostring(result))
+        return nil
+    end
+    if type(result) ~= "table" then
+        print("Intelligent Cargo Station: ASB preview state unavailable: " .. tostring(readError or "unknown reason"))
+        return nil
+    end
+
+    print(string.format("Intelligent Cargo Station: ASB preview position read: (%.3f, %.3f, %.3f)",
+        result.x, result.y, result.z))
+    return result
 end
 
 local function stationParams(params)
