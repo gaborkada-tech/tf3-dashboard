@@ -18,47 +18,41 @@ local function copy(source)
     return result
 end
 
-local function callMouseMethod(mouse, methodName)
-    local method = mouse and mouse[methodName]
-    if type(method) ~= "function" then
-        return false, "missing api.gui.mouse." .. methodName
+local function describeCaptureParams(value)
+    if type(value) ~= "table" then
+        return "type=" .. type(value) .. ", value=" .. tostring(value)
     end
 
-    -- Mouse is a record in the 40444 GUI API. Depending on the Lua binding,
-    -- record methods may be exposed as bound functions or as methods needing
-    -- the record as their first argument. Try the explicit receiver first.
-    local ok, value = pcall(method, mouse)
-    if ok then return true, value end
-
-    local fallbackOk, fallbackValue = pcall(method)
-    if fallbackOk then return true, fallbackValue end
-    return false, tostring(value) .. "; no-receiver call: " .. tostring(fallbackValue)
+    local keys = {}
+    for key, item in pairs(value) do
+        local description = tostring(key) .. "=" .. type(item)
+        if type(item) == "number" or type(item) == "string" or type(item) == "boolean" then
+            description = description .. "(" .. tostring(item) .. ")"
+        elseif type(item) == "table" then
+            local nested = {}
+            for nestedKey, nestedValue in pairs(item) do
+                local nestedDescription = tostring(nestedKey) .. ":" .. type(nestedValue)
+                if type(nestedValue) == "number" or type(nestedValue) == "string"
+                    or type(nestedValue) == "boolean" then
+                    nestedDescription = nestedDescription .. "=" .. tostring(nestedValue)
+                end
+                nested[#nested + 1] = nestedDescription
+            end
+            table.sort(nested)
+            description = description .. "{" .. table.concat(nested, ",") .. "}"
+        end
+        keys[#keys + 1] = description
+    end
+    table.sort(keys)
+    return "type=table {" .. table.concat(keys, ", ") .. "}"
 end
 
-local function placementCenter()
-    local mouse = api and api.gui and api.gui.mouse
-    if not mouse then
-        print("Intelligent Cargo Station: api.gui.mouse is unavailable in the template callback.")
-        return nil
-    end
-
-    local availableOk, available = callMouseMethod(mouse, "hasTerrainPosition")
-    if not availableOk then
-        print("Intelligent Cargo Station: hasTerrainPosition failed: " .. tostring(available))
-        return nil
-    end
-    if not available then return nil end
-
-    local positionOk, position = callMouseMethod(mouse, "getTerrainPosition")
-    if not positionOk then
-        print("Intelligent Cargo Station: getTerrainPosition failed: " .. tostring(position))
-        return nil
-    end
-    if not position or type(position.x) ~= "number" or type(position.y) ~= "number" then
-        print("Intelligent Cargo Station: getTerrainPosition returned an invalid Vec3f.")
-        return nil
-    end
-    return { x = position.x, y = position.y }
+local function placementCenter(captureParams)
+    -- Construction template callbacks do not run in the GUI state, so
+    -- api.gui.mouse is not available here. Inspect the captured callback data
+    -- first; its exact 40444 shape is logged before implementing extraction.
+    print("Intelligent Cargo Station: captureParams: " .. describeCaptureParams(captureParams))
+    return nil
 end
 
 local function stationParams(params)
@@ -74,7 +68,7 @@ end
 local function cargoTemplateFn(captureParams, params)
     params = params or {}
     local buildParams = stationParams(params)
-    local center = placementCenter()
+    local center = placementCenter(captureParams)
 
     if not center then
         -- Keep the menu usable if the mouse is not over valid terrain yet.
