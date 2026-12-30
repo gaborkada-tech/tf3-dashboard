@@ -47,15 +47,27 @@ there is deliberately no hard-coded vanilla platform limit. The result includes
 the analysis, ASB layout, per-platform specialization assignments, generated
 module table, and capacity diagnostics.
 
+## Construction descriptor helper
+
+`station_template.lua` turns a completed station plan into the game's
+`{ constructions = ... }` descriptor. It copies every incoming construction
+parameter, adds the ASB snap-protection marker, and adds ASB's separate cargo
+tracks construction when the layout contains passthrough tracks or a throat.
+The actual track edges, throat and signals remain delegated to ASB's
+`cargoTracksFn`; this helper does not duplicate that geometry.
+
+The game callback adapter and the custom construction-menu entry are not wired
+yet. In particular, the adapter must obtain a reliable world-space center and
+range from the game's callback context before it can call `stationPlan.build`.
+That callback contract is being verified rather than guessed.
+
 ## Known limitations
 
 - The resource-tag mapping is structurally based on the 40444 TealDef API, but
   the actual tags used by every vanilla and modded cargo class still need
   in-game validation.
-- The combined planner currently reuses the Advanced Station Builder layout
-  module and therefore expects that mod to be installed. It does not yet invoke
-  the ASB construction template or generate its passthrough/throat track
-  construction.
+- The combined planner and construction descriptor helper reuse Advanced
+  Station Builder modules and track construction; that mod must be installed.
 - The maximum platform count must currently be supplied by the caller; dynamic
   discovery from installed station mods is not implemented yet.
 - There is no construction-menu entry or GUI for choosing the range yet.
