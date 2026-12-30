@@ -1,11 +1,36 @@
 {
     "modId": "intelligent_cargo_station_builder",
-    "revision": 1,
+    "revision": 2,
     "severityAdd": "None",
     "severityRemove": "None",
     "cosmetic": false,
     "visible": true,
-    "dependencies": null,
+    "dependencies": [
+        {
+            "mod": {
+                "modId": "advanced_station_builder",
+                "revisionMin": 4,
+                "revisionMax": -1
+            },
+            "modInfo": {
+                "displayName": "Advanced Station Builder"
+            },
+            "loadBefore": true,
+            "optional": false
+        },
+        {
+            "mod": {
+                "modId": "gabri_cargo_catchment_1",
+                "revisionMin": 39,
+                "revisionMax": -1
+            },
+            "modInfo": {
+                "displayName": "Gabri Cargo Catchment"
+            },
+            "loadBefore": true,
+            "optional": false
+        }
+    ],
     "incompatibilities": null,
     "runScript": {
         "fileName": "intelligent_cargo_station_builder::mod.script@runFn"
