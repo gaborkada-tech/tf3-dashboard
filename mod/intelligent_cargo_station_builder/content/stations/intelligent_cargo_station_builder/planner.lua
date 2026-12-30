@@ -61,15 +61,21 @@ local function industryNeeds(entity)
     end
 
     -- Rules cover cases where a production chain has alternative inputs or outputs.
+    -- getInputsOutputsFromRules returns two arrays of cargo-type arrays; iterate the
+    -- values in both dimensions (not the numeric table keys).
     local ok, ruleInputs, ruleOutputs = pcall(
         api.engine.util.getInputsOutputsFromRules, industry.stockList
     )
     if ok then
         for _, group in pairs(ruleInputs or {}) do
-            for _, cargoId in pairs(group or {}) do appendUnique(inputs, inputSeen, cargoId) end
+            for _, cargoId in pairs(group or {}) do
+                appendUnique(inputs, inputSeen, cargoId)
+            end
         end
         for _, group in pairs(ruleOutputs or {}) do
-            for cargoId in pairs(group or {}) do appendUnique(outputs, outputSeen, cargoId) end
+            for _, cargoId in pairs(group or {}) do
+                appendUnique(outputs, outputSeen, cargoId)
+            end
         end
     end
 
