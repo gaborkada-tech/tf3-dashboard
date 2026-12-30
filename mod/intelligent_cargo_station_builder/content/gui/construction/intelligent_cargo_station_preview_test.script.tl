@@ -44,6 +44,7 @@ local function hook(_replacementApi : ReactReplacementApi)
                 and type(selector) == "table" and type(selector.onHover) == "function" then
             local originalOnHover = selector.onHover
             selector.onHover = function(p : any, entity : any, ... : any) : any
+                log.message("Intelligent Cargo Station Builder: preview test onHover invoked; recipe=" .. tostring(recipeName))
                 if not sent then
                     sent = true
                     local position, reason = cursorPosition()
