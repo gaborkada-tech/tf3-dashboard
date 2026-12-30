@@ -190,6 +190,8 @@ return {
 			subscribed = true
 			state:subscribeToNoEvents()
 			state:subscribeToEvent("builder.proposalApply")
+			state:subscribeToEvent("intelligentCargoStationBuilder.previewPosition")
+			log.message("Advanced Station Builder: subscribed to preview test event")
 		end
 		return nil
 	end,
