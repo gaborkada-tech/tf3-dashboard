@@ -57,6 +57,7 @@ local function cargoTemplateFn(captureParams, params)
         -- This is a plain ASB layout, not a falsely positioned analysis.
         print("Intelligent Cargo Station: terrain position unavailable; using an unplanned cargo layout.")
         local fallbackLayout = layout.plan(layout.CARGO, buildParams)
+        stationPlan.addLargeCargoSideBuildings(fallbackLayout)
         local fallbackPlan = {
             layout = fallbackLayout,
             modules = layout.modules(fallbackLayout),
