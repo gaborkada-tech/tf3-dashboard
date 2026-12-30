@@ -49,14 +49,20 @@ function menu.cargo()
 
     -- 320 m is eight 40 m sections. Building size and position are fixed by
     -- the callback: large main building, centered, with matching side buildings.
-    for i = #(desc.params or {}), 1, -1 do
-        local param = desc.params[i]
-        if param.key == "length" then
-            param.defaultIndex = 7
-        elseif param.key == "buildingChoice" or param.key == "buildingPosition" then
-            table.remove(desc.params, i)
+    -- Rebuild the parameter array instead of mutating the ASB copy in place.
+    local filteredParams = {}
+    local paramKeys = {}
+    for _, param in ipairs(desc.params or {}) do
+        if param.key ~= "buildingChoice" and param.key ~= "buildingPosition" then
+            if param.key == "length" then
+                param.defaultIndex = 7
+            end
+            filteredParams[#filteredParams + 1] = param
+            paramKeys[#paramKeys + 1] = tostring(param.key)
         end
     end
+    desc.params = filteredParams
+    print("[Intelligent Cargo Station] menu params: " .. table.concat(paramKeys, ", "))
     desc.params[#desc.params + 1] = cargoRangeParam()
     desc.createTemplateScript = {
         fileName = "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/station.script@cargoTemplateFn",
