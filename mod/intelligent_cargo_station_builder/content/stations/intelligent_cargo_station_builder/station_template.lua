@@ -1,19 +1,27 @@
 -- Builds the construction descriptor for an intelligent cargo station.
 --
--- Planning (including the nearby-facility analysis and per-platform module
--- assignment) is deliberately kept separate from the game callback adapter.
--- The adapter must supply a completed station plan; this module does not
--- guess the shape of the game's captureParams argument.
+-- Planning (including nearby-facility analysis and per-platform module
+-- assignment) is kept separate from the game callback adapter.
 
 local stationTemplate = {}
 
 local STATION = "::/stations/rail/modular_station/modular_station.con"
 local ASB_TRACKS = "advanced_station_builder::/stations/advanced_station_builder/tracks_cargo.con"
 
-local function copy(source)
+local function copy(value, seen)
+    if type(value) ~= "table" then
+        return value
+    end
+
+    seen = seen or {}
+    if seen[value] then
+        return seen[value]
+    end
+
     local result = {}
-    for key, value in pairs(source or {}) do
-        result[key] = value
+    seen[value] = result
+    for key, item in pairs(value) do
+        result[copy(key, seen)] = copy(item, seen)
     end
     return result
 end
@@ -24,6 +32,9 @@ function stationTemplate.build(plan, params)
     assert(type(plan.modules) == "table", "station modules are required")
     assert(type(params) == "table", "construction params are required")
 
+    -- Preserve every construction parameter, including values owned by other
+    -- mods (notably maranggCargoRangeMultiplier). A deep copy also prevents
+    -- downstream construction code from mutating a nested caller-owned table.
     local stationParams = copy(params)
 
     -- ASB's mod.script.lua uses this marker to avoid snapping the station's
