@@ -28,12 +28,14 @@ local function placementCenter()
     local ok, available = pcall(mouse.hasTerrainPosition)
     if not ok or not available then return nil end
 
-    local positionOk, position = pcall(mouse.getTerrainPosition)
-    if not positionOk or type(position) ~= "table"
-        or type(position.x) ~= "number" or type(position.y) ~= "number" then
+    local positionOk, x, y = pcall(function()
+        local position = mouse.getTerrainPosition()
+        return position.x, position.y
+    end)
+    if not positionOk or type(x) ~= "number" or type(y) ~= "number" then
         return nil
     end
-    return { x = position.x, y = position.y }
+    return { x = x, y = y }
 end
 
 local function stationParams(params)
