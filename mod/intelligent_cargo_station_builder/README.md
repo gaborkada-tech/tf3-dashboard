@@ -6,7 +6,7 @@ A separate development mod for planning rail-cargo station capacity from nearby
 industries and towns. This is still a development prototype, not a finished
 in-game construction tool.
 
-## Current analysis core
+## Current analysis and planning core
 
 - Searches nearby INDUSTRY and TOWN components through the engine octree.
 - Filters results by the exact configured radius using bounding-volume centers.
@@ -21,25 +21,47 @@ in-game construction tool.
   types of the same specialization at one facility count as one terminal.
 - Reports unknown/custom cargo classes instead of silently assigning them to a
   potentially incorrect platform type.
+- Allocates required terminals to platform slots in a stable specialization
+  order and reports overflow instead of silently dropping demand.
+- Builds cargo platform module names per platform while reusing the Advanced
+  Station Builder's existing layout geometry.
 
 ## Calling the planner
 
     local planner = require "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/planner.lua"
     local result = planner.plan({ x = worldX, y = worldY }, searchRadius)
 
-The result contains the discovered facilities and `terminalPlan`, including
-facility-level terminal requirements, totals by specialization, and unresolved
-cargo classes.
+For a combined cargo and station-layout plan:
+
+    local stationPlan = require "intelligent_cargo_station_builder::/stations/intelligent_cargo_station_builder/station_plan.lua"
+    local result = stationPlan.build(
+        { x = worldX, y = worldY },
+        searchRadius,
+        constructionParams,
+        "cargo",
+        availablePlatformCount
+    )
+
+The caller must supply `availablePlatformCount` from the active station layout;
+there is deliberately no hard-coded vanilla platform limit. The result includes
+the analysis, ASB layout, per-platform specialization assignments, generated
+module table, and capacity diagnostics.
 
 ## Known limitations
 
 - The resource-tag mapping is structurally based on the 40444 TealDef API, but
   the actual tags used by every vanilla and modded cargo class still need
   in-game validation.
-- Platform limits are not yet discovered dynamically from installed mods.
+- The combined planner currently reuses the Advanced Station Builder layout
+  module and therefore expects that mod to be installed. It does not yet invoke
+  the ASB construction template or generate its passthrough/throat track
+  construction.
+- The maximum platform count must currently be supplied by the caller; dynamic
+  discovery from installed station mods is not implemented yet.
 - There is no construction-menu entry or GUI for choosing the range yet.
-- It does not yet generate station modules, side buildings, station tracks, or
-  passthrough tracks.
+- Side-building selection, automatic 320 m / large-building defaults, and
+  preservation of all construction parameters have not yet been connected to
+  the in-game construction flow.
 - Existing cargo stations are not yet expandable through this mod.
 
 ## Compatibility rules
