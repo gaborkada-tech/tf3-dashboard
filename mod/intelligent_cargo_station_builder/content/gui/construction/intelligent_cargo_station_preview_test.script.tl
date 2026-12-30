@@ -1,4 +1,5 @@
 -- Temporary test hook for the GUI -> GameScriptWithGui event path.
+log.message("Intelligent Cargo Station Builder: preview test script loaded.")
 -- Wraps ASE selector hover callbacks without changing their original behavior.
 
 -- The terrain cursor belongs to the main world-view GUI component.
