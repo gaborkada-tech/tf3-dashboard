@@ -14,6 +14,7 @@
 -- has to be gone before anything else happens. So the throat work waits until construction mode has been left.
 
 local record LinksState
+	previewPosition : {x : number, y : number, z : number}
 end
 
 local record Link
@@ -198,9 +199,29 @@ return {
 			subscribed = true
 			state:subscribeToNoEvents()
 			state:subscribeToEvent("builder.proposalApply")
-			state:subscribeToEvent("intelligentCargoStationBuilder.previewPosition")
+			state:subscribeToEvent("intelligentCargoStationBuilder.previewPosition.engine")
 			log.message("Advanced Station Builder: subscribed to preview test event")
 		end
+		return nil
+	end,
+
+	handleEvent = function(_userParams : table, state : GameScriptState<LinksState>,
+			src : string, id : string, name : string, param : any) : any
+		if name ~= "intelligentCargoStationBuilder.previewPosition.engine" then
+			return nil
+		end
+		local position = type(param) == "table" and param.position or nil
+		if type(position) ~= "table" or type(position.x) ~= "number"
+				or type(position.y) ~= "number" or type(position.z) ~= "number" then
+			log.message(PREFIX .. "preview bridge received invalid position; src=" .. tostring(src)
+				.. "; id=" .. tostring(id))
+			return nil
+		end
+		local data = state:get() or {}
+		data.previewPosition = { x = position.x, y = position.y, z = position.z }
+		state:set(data)
+		log.message(PREFIX .. string.format("preview bridge stored position=(%.3f, %.3f, %.3f)",
+			position.x, position.y, position.z))
 		return nil
 	end,
 
@@ -228,6 +249,19 @@ return {
 				.. "; position=" .. coordinates
 				.. "; reason=" .. tostring(type(param) == "table" and param.reason or nil)
 				.. "; recipe=" .. tostring(type(param) == "table" and param.recipe or nil))
+			if type(param) == "table" and type(param.position) == "table" then
+				local sent : {any} = { pcall(function()
+					cmd.sendCommand(cmd.makeScriptingSendEventCmd(
+						"advanced_station_builder::/stations/advanced_station_builder/links.gs.lua",
+						"mainView",
+						"intelligentCargoStationBuilder.previewPosition.engine",
+						param
+					))
+				end) }
+				if not sent[1] then
+					log.message(PREFIX .. "preview bridge command failed: " .. tostring(sent[2]))
+				end
+			end
 			return nil
 		end
 		if name ~= "builder.proposalApply" then
