@@ -59,6 +59,10 @@ function stationTemplate.build(plan, params)
         constructions[2] = {
             constructionFileName = ASB_TRACKS,
             modules = {},
+            -- The ASB track update script must receive the same effective
+            -- layout settings as the station (especially the forced large
+            -- main building), while retaining every third-party parameter.
+            params = copy(params),
         }
     end
 
