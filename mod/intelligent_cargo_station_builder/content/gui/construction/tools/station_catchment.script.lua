@@ -170,6 +170,26 @@ local function inspect(entity)
                 else
                     local paramParts = {}
                     if type(linkedComponent.params) == "table" then
+                        local moduleParts = {}
+                        local linkedModules = linkedComponent.params.modules
+                        if type(linkedModules) == "table" then
+                            local moduleKeys = {}
+                            for moduleKey in pairs(linkedModules) do moduleKeys[#moduleKeys + 1] = moduleKey end
+                            table.sort(moduleKeys, function(a, b) return tonumber(a) and tonumber(b) and tonumber(a) < tonumber(b) or tostring(a) < tostring(b) end)
+                            for _, moduleKey in ipairs(moduleKeys) do
+                                local entry = linkedModules[moduleKey]
+                                local resourceName = ""
+                                local variant = ""
+                                if type(entry) == "table" then
+                                    resourceName = tostring(entry.name or entry.fileName or entry.res or "")
+                                    variant = tostring(entry.variant)
+                                else
+                                    resourceName = tostring(entry)
+                                end
+                                moduleParts[#moduleParts + 1] = tostring(moduleKey) .. "=" .. resourceName .. ";variant=" .. variant
+                            end
+                        end
+                        paramParts[#paramParts + 1] = "moduleEntries=[" .. table.concat(moduleParts, "|") .. "]"
                         local keys = {}
                         for key in pairs(linkedComponent.params) do keys[#keys + 1] = tostring(key) end
                         table.sort(keys)
