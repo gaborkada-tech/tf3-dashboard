@@ -114,10 +114,11 @@ local function inspectPortCatchments(targetWarehouseIds)
             end
             if stationIndex ~= nil then
                 stationIndexed = stationIndexed + 1
-                -- TealDef declares one return value: { {Carrier}, {TransportMode} }.
-                -- Do not unpack it as two Lua return values.
+                -- station=-1 requests the superset across all stations/terminals.
+                -- TealDef specifies terminal=-1 only when station=-1.
+                -- The stationIndex is retained for diagnostics, not this aggregate query.
                 local carrierOk, carrierData = pcall(
-                    api.engine.system.stationGroupSystem.getCarriers, group, stationIndex, -1
+                    api.engine.system.stationGroupSystem.getCarriers, group, -1, -1
                 )
                 if carrierOk then
                     carrierRead = carrierRead + 1
