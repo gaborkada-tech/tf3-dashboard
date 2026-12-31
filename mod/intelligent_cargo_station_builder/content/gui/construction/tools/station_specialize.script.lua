@@ -103,20 +103,135 @@ local function signature(modules)
     return table.concat(out, ";")
 end
 
+local function collectPortDemand(targetWarehouseIds)
+    local cargoIds, stats = {}, {
+        lines = 0, waterLines = 0, matchedLines = 0,
+        matchedWarehouses = {}, sourceIndustries = 0,
+    }
+    local hasTargetWarehouse = next(targetWarehouseIds) ~= nil
+    if not hasTargetWarehouse then return cargoIds, stats end
+
+    local playerOk, player = pcall(api.engine.util.getPlayer)
+    if not playerOk or player == nil then
+        return nil, nil, "getPlayer failed: " .. tostring(player)
+    end
+    local linesOk, lines = pcall(api.engine.system.lineSystem.getLinesForPlayer, player)
+    if not linesOk or lines == nil then
+        return nil, nil, "lineSystem.getLinesForPlayer failed: " .. tostring(lines)
+    end
+
+    local transportModes = api.type.enum.TransportMode
+    local shipMode = transportModes and transportModes.SHIP or nil
+    local smallShipMode = transportModes and transportModes.SMALL_SHIP or nil
+    if shipMode == nil and smallShipMode == nil then
+        return nil, nil, "TransportMode.SHIP/SMALL_SHIP enum values unavailable"
+    end
+
+    local seenCargo, seenWarehouse = {}, {}
+    for _, lineEntity in ipairs(array(lines)) do
+        stats.lines = stats.lines + 1
+        local line = component(lineEntity, api.type.ComponentType.LINE)
+        if line ~= nil then
+            local modesOk, modes = pcall(
+                api.engine.util.line.getLineTransportModesUnion, lineEntity
+            )
+            local isWaterLine = false
+            if modesOk and type(modes) == "table" then
+                for mode, enabled in pairs(modes) do
+                    if enabled and (mode == shipMode or mode == smallShipMode) then
+                        isWaterLine = true
+                        break
+                    end
+                end
+            end
+
+            if isWaterLine then
+                stats.waterLines = stats.waterLines + 1
+                local stops = {}
+                for _, stop in ipairs(array(line.stops)) do
+                    local groupId = stop.stationGroup
+                    local stationIndex = tonumber(stop.station)
+                    if groupId ~= nil and stationIndex ~= nil and stationIndex >= 0 then
+                        local group = component(groupId, api.type.ComponentType.STATION_GROUP)
+                        local groupStations = array(group and group.stations)
+                        local stationEntity = groupStations[stationIndex + 1]
+                        if stationEntity ~= nil then
+                            local catchmentOk, catchables = pcall(
+                                api.engine.system.catchmentAreaSystem.getStationCatchables,
+                                stationEntity, true
+                            )
+                            stops[#stops + 1] = {
+                                entity = stationEntity,
+                                catchables = catchmentOk and array(catchables) or {},
+                                catchmentOk = catchmentOk,
+                            }
+                        end
+                    end
+                end
+
+                local lineMatchesTarget = false
+                for _, stopData in ipairs(stops) do
+                    for _, catchable in ipairs(stopData.catchables) do
+                        if targetWarehouseIds[tostring(catchable)] then
+                            lineMatchesTarget = true
+                            seenWarehouse[tostring(catchable)] = true
+                        end
+                    end
+                end
+
+                if lineMatchesTarget then
+                    stats.matchedLines = stats.matchedLines + 1
+                    -- The cargo delivered by all ship routes into the matched warehouse(s)
+                    -- is represented once per cargo type, not once per producer or line.
+                    for _, stopData in ipairs(stops) do
+                        if stopData.catchmentOk then
+                            for _, catchable in ipairs(stopData.catchables) do
+                                local industry = component(catchable, api.type.ComponentType.INDUSTRY)
+                                if industry ~= nil then
+                                    local stockList = component(industry.stockList, api.type.ComponentType.STOCK_LIST)
+                                    if stockList ~= nil then
+                                        for _, stock in ipairs(array(stockList.stocks)) do
+                                            local cargoId = tonumber(stock.cargoType) or stock.cargoType
+                                            if stockKind(stock.type) == "output"
+                                                and cargoId ~= nil and cargoId >= 0 then
+                                                stats.sourceIndustries = stats.sourceIndustries + 1
+                                                seenCargo[tostring(cargoId)] = cargoId
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for id in pairs(seenWarehouse) do stats.matchedWarehouses[#stats.matchedWarehouses + 1] = id end
+    table.sort(stats.matchedWarehouses)
+    for key, cargoId in pairs(seenCargo) do cargoIds[key] = cargoId end
+    return cargoIds, stats
+end
+
 local function buildDemand(catchables)
     local counts = { liquid = 0, bulk = 0, flatbed = 0, goods = 0 }
     local townSeen, industrySeen = {}, {}
     local unknown = {}
+    local targetWarehouseIds = {}
     for _, entity in ipairs(array(catchables)) do
         local industry = component(entity, api.type.ComponentType.INDUSTRY)
         local town = component(entity, api.type.ComponentType.TOWN_BUILDING)
+        local warehouse = component(entity, api.type.ComponentType.WAREHOUSE)
         local kind, stockList
         if industry ~= nil then kind, stockList = "industry", industry.stockList
-        elseif town ~= nil then kind, stockList = "town", town.stockList end
+        elseif town ~= nil then kind, stockList = "town", town.stockList
+        elseif warehouse ~= nil then
+            targetWarehouseIds[tostring(entity)] = true
+        end
         if kind ~= nil then
             local sl = component(stockList, api.type.ComponentType.STOCK_LIST)
             if sl ~= nil then
-                local perEntitySeen = {}
                 for _, stock in ipairs(array(sl.stocks)) do
                     local sk = stockKind(stock.type)
                     local cargoId = tonumber(stock.cargoType) or stock.cargoType
@@ -145,7 +260,22 @@ local function buildDemand(catchables)
             end
         end
     end
-    return counts, unknown
+
+    local portCargoIds, portStats, portError = collectPortDemand(targetWarehouseIds)
+    if portError ~= nil then return nil, nil, nil, portError end
+    local portCargoRows = {}
+    for _, cargoId in pairs(portCargoIds) do
+        local name, className = cargoInfo(cargoId)
+        if className then
+            counts[className] = counts[className] + 1
+            portCargoRows[#portCargoRows + 1] = name .. "(id=" .. tostring(cargoId) .. ";class=" .. className .. ")"
+        else
+            unknown[#unknown + 1] = "port:" .. name
+        end
+    end
+    table.sort(portCargoRows)
+    portStats.cargoRows = portCargoRows
+    return counts, unknown, portStats
 end
 
 local function convert(entity)
@@ -164,7 +294,11 @@ local function convert(entity)
     if not ok or catchables == nil then
         emit("Intelligent Cargo Station: specialization aborted; catchment query failed: " .. tostring(catchables)); return
     end
-    local demand, unknown = buildDemand(catchables)
+    local demand, unknown, portStats, demandError = buildDemand(catchables)
+    if demandError ~= nil then
+        emit("Intelligent Cargo Station: specialization aborted; port demand scan failed: " .. tostring(demandError))
+        return
+    end
     local ordered = {}
     for _, className in ipairs(CLASS_ORDER) do
         local n = demand[className]
@@ -236,6 +370,13 @@ local function convert(entity)
     local demandTotal = 0
     for _, row in ipairs(ordered) do demandTotal = demandTotal + row.count end
     local demandText = string.format("liquid=%d;bulk=%d;flatbed=%d;goods=%d", demand.liquid, demand.bulk, demand.flatbed, demand.goods)
+    emit("Intelligent Cargo Station: port demand; lines=" .. tostring(portStats.lines) ..
+        "; waterLines=" .. tostring(portStats.waterLines) ..
+        "; matchedLines=" .. tostring(portStats.matchedLines) ..
+        "; matchedWarehouses=[" .. table.concat(portStats.matchedWarehouses, ",") .. "]" ..
+        "; uniqueCargoTypes=" .. tostring(#portStats.cargoRows) ..
+        "; cargos=[" .. table.concat(portStats.cargoRows, ",") .. "]" ..
+        "; sourceIndustryOutputEntries=" .. tostring(portStats.sourceIndustries))
     emit("Intelligent Cargo Station: specialization PLAN; demand={" .. demandText .. "}; universalPlatforms=" ..
         tostring(#universal) .. "; requiredPlatforms=" .. tostring(demandTotal) .. "; conversions=" ..
         tostring(conversions) .. "; assignments=[" .. table.concat(planRows, ",") .. "]; surplusUniversalRemainUnchanged=true")
