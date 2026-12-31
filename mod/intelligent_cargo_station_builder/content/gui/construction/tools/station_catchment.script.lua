@@ -154,9 +154,53 @@ local function inspect(entity)
 
             local name = ""
             pcall(function() name = api.engine.util.getEntityName(catchable) or "" end)
+
+            -- A warehouse's construction link is the reliable place to distinguish
+            -- port warehouses from ordinary city warehouses. Record the linked
+            -- construction identity and its top-level params for comparison.
+            local warehouseLink = ""
+            if kind == "warehouse" then
+                local linkedConstruction = warehouse and warehouse.construction or nil
+                local linkedComponent = component(linkedConstruction, api.type.ComponentType.CONSTRUCTION)
+                if linkedComponent == nil then
+                    warehouseLink = string.format(
+                        "warehouseConstruction=%s; linkedConstructionComponent=unavailable",
+                        tostring(linkedConstruction)
+                    )
+                else
+                    local paramParts = {}
+                    if type(linkedComponent.params) == "table" then
+                        local keys = {}
+                        for key in pairs(linkedComponent.params) do keys[#keys + 1] = tostring(key) end
+                        table.sort(keys)
+                        for _, key in ipairs(keys) do
+                            local value = linkedComponent.params[key]
+                            local valueType = type(value)
+                            if value == nil or valueType == "string" or valueType == "number" or valueType == "boolean" then
+                                paramParts[#paramParts + 1] = key .. "=" .. tostring(value)
+                            elseif valueType == "table" then
+                                local childKeys = {}
+                                for childKey in pairs(value) do childKeys[#childKeys + 1] = tostring(childKey) end
+                                table.sort(childKeys)
+                                paramParts[#paramParts + 1] = key .. "={keys:" .. table.concat(childKeys, ",") .. "}"
+                            else
+                                paramParts[#paramParts + 1] = key .. "=<" .. valueType .. ">"
+                            end
+                        end
+                    else
+                        paramParts[#paramParts + 1] = "params=<" .. type(linkedComponent.params) .. ">"
+                    end
+                    warehouseLink = string.format(
+                        "warehouseConstruction=%s; constructionFile=%s; constructionParams=[%s]",
+                        tostring(linkedConstruction), tostring(linkedComponent.fileName),
+                        table.concat(paramParts, ",")
+                    )
+                end
+            end
             rows[#rows + 1] = string.format(
-                "entity=%s; kind=%s; name=%s; stockList=%s; cargos=[%s]",
-                tostring(catchable), kind, tostring(name), tostring(stockList), table.concat(cargoRows, ",")
+                "entity=%s; kind=%s; name=%s; stockList=%s; %s; cargos=[%s]",
+                tostring(catchable), kind, tostring(name), tostring(stockList),
+                warehouseLink, table.concat(cargoRows, ",")
             )
         end
     end
