@@ -175,7 +175,11 @@ local function inspect(entity)
                         if type(linkedModules) == "table" then
                             local moduleKeys = {}
                             for moduleKey in pairs(linkedModules) do moduleKeys[#moduleKeys + 1] = moduleKey end
-                            table.sort(moduleKeys, function(a, b) return tonumber(a) and tonumber(b) and tonumber(a) < tonumber(b) or tostring(a) < tostring(b) end)
+                            table.sort(moduleKeys, function(a, b)
+                                local na, nb = tonumber(a), tonumber(b)
+                                if na ~= nil and nb ~= nil then return na < nb end
+                                return tostring(a) < tostring(b)
+                            end)
                             for _, moduleKey in ipairs(moduleKeys) do
                                 local entry = linkedModules[moduleKey]
                                 local resourceName = ""
