@@ -94,14 +94,17 @@ local function inspectPortCatchments(targetWarehouseIds)
     local shipMode = api.type.TransportMode and api.type.TransportMode.SHIP or nil
     local smallShipMode = api.type.TransportMode and api.type.TransportMode.SMALL_SHIP or nil
     local scanned, portCount, matchedCount = 0, 0, 0
+    local groupFound, groupComponentFound, stationIndexed, carrierRead = 0, 0, 0, 0
 
     for _, station in ipairs(array(stations)) do
         scanned = scanned + 1
         local groupOk, group = pcall(api.engine.system.stationGroupSystem.getStationGroup, station)
         if groupOk and group ~= nil then
+            groupFound = groupFound + 1
             local groupComponent = component(group, api.type.ComponentType.STATION_GROUP)
             local stationIndex = nil
             if groupComponent ~= nil then
+                groupComponentFound = groupComponentFound + 1
                 for index, member in ipairs(array(groupComponent.stations)) do
                     if tostring(member) == tostring(station) then
                         stationIndex = index - 1
@@ -110,15 +113,21 @@ local function inspectPortCatchments(targetWarehouseIds)
                 end
             end
             if stationIndex ~= nil then
-                local carrierOk, carriers, modes = pcall(
+                stationIndexed = stationIndexed + 1
+                -- TealDef declares one return value: { {Carrier}, {TransportMode} }.
+                -- Do not unpack it as two Lua return values.
+                local carrierOk, carrierData = pcall(
                     api.engine.system.stationGroupSystem.getCarriers, group, stationIndex, -1
                 )
                 if carrierOk then
+                    carrierRead = carrierRead + 1
+                    local carriers = array(type(carrierData) == "table" and carrierData[1] or nil)
+                    local modes = array(type(carrierData) == "table" and carrierData[2] or nil)
                     local isWater = false
-                    for _, carrier in ipairs(array(carriers)) do
+                    for _, carrier in ipairs(carriers) do
                         if waterCarrier ~= nil and carrier == waterCarrier then isWater = true end
                     end
-                    for _, mode in ipairs(array(modes)) do
+                    for _, mode in ipairs(modes) do
                         if (shipMode ~= nil and mode == shipMode)
                             or (smallShipMode ~= nil and mode == smallShipMode) then
                             isWater = true
@@ -161,8 +170,8 @@ local function inspectPortCatchments(targetWarehouseIds)
     end
     table.sort(rows)
     table.insert(rows, 1, string.format(
-        "port scan summary; stations=%d; waterStations=%d; targetWarehouseMatches=%d",
-        scanned, portCount, matchedCount
+        "port scan summary; stations=%d; groupsFound=%d; groupComponents=%d; stationIndexes=%d; carrierReads=%d; waterStations=%d; targetWarehouseMatches=%d",
+        scanned, groupFound, groupComponentFound, stationIndexed, carrierRead, portCount, matchedCount
     ))
     return rows
 end
