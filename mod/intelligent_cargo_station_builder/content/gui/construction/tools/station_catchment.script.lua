@@ -86,15 +86,18 @@ end
 
 local function inspectPortCatchments(targetWarehouseIds)
     local rows = {}
-    local ok, lines = pcall(
-        api.engine.getEntitiesWithComponent, api.type.ComponentType.LINE
+    -- Match the dashboard export: enumerate the current player's lines through lineSystem.
+    local playerOk, player = pcall(api.engine.util.getPlayer)
+    if not playerOk or player == nil then
+        return { "port scan FAILED; getPlayer: " .. tostring(player) }
+    end
+    local linesOk, lines = pcall(
+        api.engine.system.lineSystem.getLinesForPlayer, player
     )
-    if not ok then
-        return { "port scan FAILED; getEntitiesWithComponent(LINE): " .. tostring(lines) }
+    if not linesOk then
+        return { "port scan FAILED; lineSystem.getLinesForPlayer: " .. tostring(lines) }
     end
 
-    -- The dashboard export uses this same line-level transport-mode union.
-    -- TransportMode is nested under api.type.enum in the game API.
     local transportModes = api.type.enum.TransportMode
     local shipMode = transportModes and transportModes.SHIP or nil
     local smallShipMode = transportModes and transportModes.SMALL_SHIP or nil
@@ -113,8 +116,13 @@ local function inspectPortCatchments(targetWarehouseIds)
             )
             local isWaterLine = false
             if modesOk and type(modes) == "table" then
-                isWaterLine = (shipMode ~= nil and modes[shipMode] == true)
-                    or (smallShipMode ~= nil and modes[smallShipMode] == true)
+                -- The dashboard export treats the result as a map: mode enum -> true.
+                for mode, enabled in pairs(modes) do
+                    if enabled and (mode == shipMode or mode == smallShipMode) then
+                        isWaterLine = true
+                        break
+                    end
+                end
             end
 
             if isWaterLine then
