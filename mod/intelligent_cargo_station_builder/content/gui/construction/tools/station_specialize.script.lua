@@ -1,0 +1,330 @@
+-- Convert universal cargo platforms on an already-built station to match catchment demand.
+-- Existing specialized platforms are never changed; surplus universal platforms stay universal.
+local constructionReactUtil = ug_require "::/gui/construction/construction_react_util.tl"
+
+local ops
+local layout
+local function loadModule(path)
+    local ok, value = pcall(function() return ug_require(path) end)
+    if ok and type(value) == "table" then return value end
+    ok, value = pcall(function() return require(path) end)
+    if ok and type(value) == "table" then return value end
+    return nil
+end
+ops = loadModule("advanced_station_editor::/bg_editor/bg_ops.lua")
+layout = loadModule("advanced_station_editor::/bg_editor/bg_layout.lua")
+
+local CARGO_BASE = 6400000
+local CLASS_ORDER = { "liquid", "bulk", "flatbed", "goods" }
+local CLASS_SUFFIX = { liquid = "_liquid", bulk = "_bulk", flatbed = "_flatbed", goods = "_goods" }
+local PLATFORM_SEGMENTS = { -3, -2, -1, 0, 1, 2, 3, 4 }
+
+local function emit(message)
+    if ops ~= nil and type(ops.logAlways) == "function" then
+        local ok = pcall(ops.logAlways, "icsb-convert-demand-" .. tostring(message), message)
+        if ok then return end
+    end
+    print(message)
+end
+
+local function array(value)
+    local out = {}
+    if value == nil then return out end
+    pcall(function() for i = 1, #value do out[#out + 1] = value[i] end end)
+    if #out == 0 then pcall(function() for _, v in pairs(value) do out[#out + 1] = v end end) end
+    return out
+end
+
+local function component(entity, componentType)
+    local ok, value = pcall(api.engine.getComponent, entity, componentType)
+    if ok then return value end
+    return nil
+end
+
+local function resolve(entity)
+    if ops == nil then return nil end
+    local ok, con = pcall(ops.toConstructionEntity, entity)
+    if not ok or con == nil then return nil end
+    local validOk, valid = pcall(ops.isEditableStation, con)
+    if not validOk or not valid then return nil end
+    return con
+end
+
+local function stockKind(value)
+    local enum = api.type.enum.StockListType
+    for _, key in ipairs({ "InputStock", "OutputStock", "StorageStock" }) do
+        local ok, enumValue = pcall(function() return enum[key] end)
+        if ok and enumValue == value then
+            if key == "InputStock" then return "input" end
+            if key == "OutputStock" then return "output" end
+            return "storage"
+        end
+    end
+    return "unknown"
+end
+
+local function cargoInfo(cargoId)
+    local name, selected = tostring(cargoId), nil
+    local ok, cargo = pcall(api.res.cargoTypeRep.get, cargoId)
+    if ok and cargo ~= nil then
+        if cargo.name ~= nil and cargo.name ~= "" then name = tostring(cargo.name) end
+        local classes = {}
+        for _, value in ipairs(array(cargo.cargoClasses)) do
+            local s = string.lower(tostring(value))
+            for _, className in ipairs(CLASS_ORDER) do
+                if string.find(s, className, 1, true) then classes[className] = true end
+            end
+        end
+        -- Universal is deliberately ignored: only an explicit cargo class chooses a platform.
+        for _, className in ipairs(CLASS_ORDER) do
+            if classes[className] then selected = className; break end
+        end
+    end
+    return name, selected
+end
+
+local function countModules(modules)
+    local n = 0
+    for _ in pairs(modules or {}) do n = n + 1 end
+    return n
+end
+
+local function signature(modules)
+    local keys, values = {}, {}
+    for id, entry in pairs(modules or {}) do
+        keys[#keys + 1] = tostring(id)
+        local name = layout.entryName(entry)
+        local variant = type(entry) == "table" and tostring(entry.variant) or "nil"
+        values[tostring(id)] = tostring(name) .. "|" .. variant
+    end
+    table.sort(keys)
+    local out = {}
+    for _, id in ipairs(keys) do out[#out + 1] = id .. "=" .. values[id] end
+    return table.concat(out, ";")
+end
+
+local function buildDemand(catchables)
+    local counts = { liquid = 0, bulk = 0, flatbed = 0, goods = 0 }
+    local townSeen, industrySeen = {}, {}
+    local unknown = {}
+    for _, entity in ipairs(array(catchables)) do
+        local industry = component(entity, api.type.ComponentType.INDUSTRY)
+        local town = component(entity, api.type.ComponentType.TOWN_BUILDING)
+        local kind, stockList
+        if industry ~= nil then kind, stockList = "industry", industry.stockList
+        elseif town ~= nil then kind, stockList = "town", town.stockList end
+        if kind ~= nil then
+            local sl = component(stockList, api.type.ComponentType.STOCK_LIST)
+            if sl ~= nil then
+                local perEntitySeen = {}
+                for _, stock in ipairs(array(sl.stocks)) do
+                    local sk = stockKind(stock.type)
+                    local cargoId = tonumber(stock.cargoType) or stock.cargoType
+                    if cargoId ~= nil and cargoId >= 0 and
+                        ((kind == "town" and sk == "input") or
+                         (kind == "industry" and (sk == "input" or sk == "output"))) then
+                        local key = tostring(cargoId)
+                        if kind == "town" then
+                            if not townSeen[key] then
+                                townSeen[key] = true
+                                local name, className = cargoInfo(cargoId)
+                                if className then counts[className] = counts[className] + 1
+                                else unknown[#unknown + 1] = "town:" .. name end
+                            end
+                        else
+                            local uniqueKey = tostring(entity) .. "|" .. sk .. "|" .. key
+                            if not industrySeen[uniqueKey] then
+                                industrySeen[uniqueKey] = true
+                                local name, className = cargoInfo(cargoId)
+                                if className then counts[className] = counts[className] + 1
+                                else unknown[#unknown + 1] = "industry:" .. tostring(entity) .. ":" .. name end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return counts, unknown
+end
+
+local function convert(entity)
+    if ops == nil or layout == nil then
+        emit("Intelligent Cargo Station: specialization unavailable; ASE modules could not be loaded.")
+        return
+    end
+    local conEntity = resolve(entity)
+    if conEntity == nil then emit("Intelligent Cargo Station: specialization aborted; not an editable station."); return end
+    local con = component(conEntity, api.type.ComponentType.CONSTRUCTION)
+    if con == nil or type(con.params) ~= "table" or type(con.params.modules) ~= "table" then
+        emit("Intelligent Cargo Station: specialization aborted; station modules unavailable."); return
+    end
+
+    local ok, catchables = pcall(api.engine.system.catchmentAreaSystem.getStationCatchables, entity, true)
+    if not ok or catchables == nil then
+        emit("Intelligent Cargo Station: specialization aborted; catchment query failed: " .. tostring(catchables)); return
+    end
+    local demand, unknown = buildDemand(catchables)
+    local ordered = {}
+    for _, className in ipairs(CLASS_ORDER) do
+        local n = demand[className]
+        if n > 0 then ordered[#ordered + 1] = { name = className, count = n } end
+    end
+    table.sort(ordered, function(a, b)
+        local oddA, oddB = a.count % 2 == 1, b.count % 2 == 1
+        if oddA ~= oddB then return oddA end
+        if a.count ~= b.count then return a.count < b.count end
+        local rank = { liquid = 1, bulk = 2, flatbed = 3, goods = 4 }
+        return rank[a.name] < rank[b.name]
+    end)
+
+    local modules = con.params.modules
+    local platforms = {}
+    for id, entry in pairs(modules) do
+        local decoded = layout.decode(id)
+        if decoded ~= nil and decoded.kind == "platform_cargo" then
+            local i, j = tonumber(decoded.i), tonumber(decoded.j)
+            if i ~= nil and j ~= nil then
+                platforms[i] = platforms[i] or { i = i, slots = {}, resource = nil, universal = false, valid = true }
+                platforms[i].slots[j] = entry
+                local resource = layout.entryName(entry)
+                if platforms[i].resource == nil then platforms[i].resource = resource
+                elseif platforms[i].resource ~= resource then platforms[i].valid = false end
+            end
+        end
+    end
+
+    local universal = {}
+    for _, platform in pairs(platforms) do
+        local complete = true
+        for _, j in ipairs(PLATFORM_SEGMENTS) do if platform.slots[j] == nil then complete = false end end
+        local name = tostring(platform.resource or "")
+        platform.universal = platform.valid and complete and string.match(name, "platform_cargo_era_[^/]+%.module$") ~= nil
+        if platform.universal then universal[#universal + 1] = platform end
+    end
+    table.sort(universal, function(a, b) return a.i < b.i end)
+
+    local newModules = {}
+    for id, entry in pairs(modules) do newModules[id] = entry end
+    local conversions, planRows = 0, {}
+    local assignments = math.min(#universal, #ordered > 0 and (function()
+        local n = 0; for _, row in ipairs(ordered) do n = n + row.count end; return n
+    end)() or 0)
+    local demandIndex, demandUsed = 1, 0
+    for p = 1, assignments do
+        local platform = universal[p]
+        local demandRow = ordered[demandIndex]
+        if demandRow == nil then break end
+        local targetResource = string.gsub(platform.resource, "%.module$", CLASS_SUFFIX[demandRow.name] .. ".module")
+        for _, j in ipairs(PLATFORM_SEGMENTS) do
+            local id = CARGO_BASE + 1000 * platform.i + 10 * j
+            local oldEntry = modules[id]
+            local newEntry = {}
+            for key, value in pairs(oldEntry) do newEntry[key] = value end
+            newEntry.name = targetResource
+            if newEntry.variant == nil then
+                emit("Intelligent Cargo Station: specialization aborted; missing variant at slot=" .. tostring(id)); return
+            end
+            newModules[id] = newEntry
+        end
+        conversions = conversions + 1
+        planRows[#planRows + 1] = tostring(platform.i) .. "=>" .. demandRow.name
+        demandUsed = demandUsed + 1
+        if demandUsed >= demandRow.count then demandIndex = demandIndex + 1; demandUsed = 0 end
+    end
+
+    local demandTotal = 0
+    for _, row in ipairs(ordered) do demandTotal = demandTotal + row.count end
+    local demandText = string.format("liquid=%d;bulk=%d;flatbed=%d;goods=%d", demand.liquid, demand.bulk, demand.flatbed, demand.goods)
+    emit("Intelligent Cargo Station: specialization PLAN; demand={" .. demandText .. "}; universalPlatforms=" ..
+        tostring(#universal) .. "; requiredPlatforms=" .. tostring(demandTotal) .. "; conversions=" ..
+        tostring(conversions) .. "; assignments=[" .. table.concat(planRows, ",") .. "]; surplusUniversalRemainUnchanged=true")
+    if #unknown > 0 then emit("Intelligent Cargo Station: specialization ignored cargo without explicit platform class; " .. table.concat(unknown, ",")) end
+    if conversions == 0 then
+        emit("Intelligent Cargo Station: specialization SKIPPED; no universal platform can be assigned.")
+        return
+    end
+
+    local beforeCount, beforeSignature = countModules(modules), signature(modules)
+    local expectedSignature = signature(newModules)
+    local newParams = ops.getRebuildParams(con)
+    if type(newParams) ~= "table" then emit("Intelligent Cargo Station: specialization aborted; rebuild params unavailable."); return end
+    newParams.modules = newModules
+    local rollbackParams = ops.getRebuildParams(con)
+    if type(rollbackParams) ~= "table" then emit("Intelligent Cargo Station: specialization aborted; rollback params unavailable."); return end
+    rollbackParams.modules = modules
+
+    local proposalOk, proposal = pcall(api.engine.util.proposal.createProposalReplaceConstruction, conEntity, newParams, nil)
+    if not proposalOk or proposal == nil then
+        emit("Intelligent Cargo Station: specialization aborted; proposal failed: " .. tostring(proposal)); return
+    end
+    local plan = {
+        ok = true, mode = "module", proposal = proposal,
+        report = { action = "module", atI = universal[1].i },
+        conEntity = conEntity, conFile = con.fileName, rawEntity = entity,
+        oldModules = modules, rollback = { entity = conEntity, params = rollbackParams },
+    }
+    local applyOk, applyResult = pcall(ops.apply, plan, function(success, rolledBack)
+        local status, details = "FAILED", "commandSuccess=" .. tostring(success) .. "; rolledBack=" .. tostring(rolledBack)
+        if success == true and rolledBack ~= true then
+            local newEntity = resolve(entity) or conEntity
+            local after = component(newEntity, api.type.ComponentType.CONSTRUCTION)
+            if after and after.params and type(after.params.modules) == "table" then
+                local afterModules = after.params.modules
+                local preserved = countModules(afterModules) == beforeCount and signature(afterModules) == expectedSignature
+                status = preserved and "VERIFIED" or "VERIFY_FAILED"
+                details = details .. "; modulesBefore=" .. tostring(beforeCount) ..
+                    "; modulesAfter=" .. tostring(countModules(afterModules)) ..
+                    "; moduleSnapshotMatchesPlan=" .. tostring(preserved)
+            else
+                status = "VERIFY_FAILED"; details = details .. "; postBuildConstructionUnreadable=true"
+            end
+        end
+        emit("Intelligent Cargo Station: specialization RESULT " .. status .. "; " .. details)
+        emit("Intelligent Cargo Station: specialization END.")
+    end)
+    if not applyOk or applyResult == false then
+        emit("Intelligent Cargo Station: specialization APPLY FAILED; applyOk=" .. tostring(applyOk) .. "; result=" .. tostring(applyResult))
+    end
+end
+
+local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
+    "IntelligentCargoStationSpecializeAction",
+    {
+        isAvailable = function(_params) return true end,
+        filter = function(entity) return resolve(entity) ~= nil end,
+        onHover = function(_params, entity)
+            if resolve(entity) == nil then return nil end
+            return { param = {
+                recipe = constructionReactUtil.SimpleTooltipRecipe,
+                param = { message = { message = "Specialize universal cargo platforms from station catchment demand. Existing specialized platforms and surplus universal platforms remain unchanged." } },
+            } }
+        end,
+        onSelect = function(_params, entity)
+            local ok, err = pcall(convert, entity)
+            if not ok then emit("Intelligent Cargo Station: specialization callback ERROR; " .. tostring(err)) end
+        end,
+    }
+)
+
+local M = {}
+M.getDefinition_specialize = function(constructionDefinition, _repository, _params)
+    local icon = "advanced_station_editor::/gui/construction/tools/tool_copy_en.tga"
+    return {
+        resName = constructionDefinition,
+        icon = { icon = icon, lockedIcon = icon },
+        previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
+        name = "Specialize cargo platforms",
+        description = "Convert universal cargo platforms according to catchment demand; keep specialized and surplus universal platforms unchanged.",
+        action = "ACTION_CUSTOM",
+        availability = { yearFrom = 0, yearTo = 0 },
+        params = {},
+        moduleType = "track",
+        hudIcons = { componentTypes = { api.type.ComponentType.STATION_GROUP } },
+        customAction = { recipe = recipe },
+        menuCategory = { categories = { { category = "modules_editor", order = 6040 } } },
+    }
+end
+
+function data() return M end
+return M
