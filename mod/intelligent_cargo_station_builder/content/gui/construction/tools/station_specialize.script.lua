@@ -103,10 +103,32 @@ local function signature(modules)
     return table.concat(out, ";")
 end
 
+local function lineHasFreightCargo(lineEntity)
+    local ok, usages = pcall(api.engine.util.line.getLineCapacityUsages, lineEntity, false)
+    if not ok or type(usages) ~= "table" then return false end
+    -- Match the dashboard export's dense-array / cargo-id-map detection.
+    local n, dense = 0, usages[0] == nil
+    for key in pairs(usages) do
+        n = n + 1
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then dense = false end
+    end
+    dense = dense and n > 0 and usages[n] ~= nil
+    for key, usage in pairs(usages) do
+        local cargoId = dense and (tonumber(key) - 1) or tonumber(key)
+        local used = tonumber(usage.used) or 0
+        local capacity = tonumber(usage.capacity) or 0
+        if cargoId ~= nil and (used > 0 or capacity > 0) then
+            local _, className = cargoInfo(cargoId)
+            if className ~= nil then return true end
+        end
+    end
+    return false
+end
+
 local function collectPortDemand(targetWarehouseIds)
     local cargoIds, stats = {}, {
-        lines = 0, waterLines = 0, matchedLines = 0,
-        matchedWarehouses = {}, sourceIndustries = 0,
+        lines = 0, waterLines = 0, freightWaterLines = 0, matchedLines = 0,
+        matchedWarehouses = {}, sourceOutputStocks = 0,
     }
     local hasTargetWarehouse = next(targetWarehouseIds) ~= nil
     if not hasTargetWarehouse then return cargoIds, stats end
@@ -147,6 +169,16 @@ local function collectPortDemand(targetWarehouseIds)
 
             if isWaterLine then
                 stats.waterLines = stats.waterLines + 1
+                -- Passenger-only ship routes also identify ports, but must not create
+                -- cargo-platform demand. Require an actual freight cargo capacity.
+                if lineHasFreightCargo(lineEntity) then
+                    stats.freightWaterLines = stats.freightWaterLines + 1
+                else
+                    isWaterLine = false
+                end
+            end
+
+            if isWaterLine then
                 local stops = {}
                 for _, stop in ipairs(array(line.stops)) do
                     local groupId = stop.stationGroup
@@ -194,7 +226,7 @@ local function collectPortDemand(targetWarehouseIds)
                                             local cargoId = tonumber(stock.cargoType) or stock.cargoType
                                             if stockKind(stock.type) == "output"
                                                 and cargoId ~= nil and cargoId >= 0 then
-                                                stats.sourceIndustries = stats.sourceIndustries + 1
+                                                stats.sourceOutputStocks = stats.sourceOutputStocks + 1
                                                 seenCargo[tostring(cargoId)] = cargoId
                                             end
                                         end
@@ -372,11 +404,12 @@ local function convert(entity)
     local demandText = string.format("liquid=%d;bulk=%d;flatbed=%d;goods=%d", demand.liquid, demand.bulk, demand.flatbed, demand.goods)
     emit("Intelligent Cargo Station: port demand; lines=" .. tostring(portStats.lines) ..
         "; waterLines=" .. tostring(portStats.waterLines) ..
+        "; freightWaterLines=" .. tostring(portStats.freightWaterLines) ..
         "; matchedLines=" .. tostring(portStats.matchedLines) ..
         "; matchedWarehouses=[" .. table.concat(portStats.matchedWarehouses, ",") .. "]" ..
         "; uniqueCargoTypes=" .. tostring(#portStats.cargoRows) ..
         "; cargos=[" .. table.concat(portStats.cargoRows, ",") .. "]" ..
-        "; sourceIndustryOutputEntries=" .. tostring(portStats.sourceIndustries))
+        "; sourceOutputStockEntries=" .. tostring(portStats.sourceOutputStocks))
     emit("Intelligent Cargo Station: specialization PLAN; demand={" .. demandText .. "}; universalPlatforms=" ..
         tostring(#universal) .. "; requiredPlatforms=" .. tostring(demandTotal) .. "; conversions=" ..
         tostring(conversions) .. "; assignments=[" .. table.concat(planRows, ",") .. "]; surplusUniversalRemainUnchanged=true")
