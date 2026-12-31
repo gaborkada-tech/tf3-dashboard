@@ -103,9 +103,9 @@ local function signature(modules)
     return table.concat(out, ";")
 end
 
-local function lineHasFreightCargo(lineEntity)
+local function lineFreightCargoIds(lineEntity)
     local ok, usages = pcall(api.engine.util.line.getLineCapacityUsages, lineEntity, false)
-    if not ok or type(usages) ~= "table" then return false end
+    if not ok or type(usages) ~= "table" then return {} end
     -- Match the dashboard export's dense-array / cargo-id-map detection.
     local n, dense = 0, usages[0] == nil
     for key in pairs(usages) do
@@ -113,16 +113,17 @@ local function lineHasFreightCargo(lineEntity)
         if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then dense = false end
     end
     dense = dense and n > 0 and usages[n] ~= nil
+    local cargoIds = {}
     for key, usage in pairs(usages) do
         local cargoId = dense and (tonumber(key) - 1) or tonumber(key)
         local used = tonumber(usage.used) or 0
         local capacity = tonumber(usage.capacity) or 0
         if cargoId ~= nil and (used > 0 or capacity > 0) then
             local _, className = cargoInfo(cargoId)
-            if className ~= nil then return true end
+            if className ~= nil then cargoIds[tostring(cargoId)] = cargoId end
         end
     end
-    return false
+    return cargoIds
 end
 
 local function collectPortDemand(targetWarehouseIds)
@@ -171,15 +172,14 @@ local function collectPortDemand(targetWarehouseIds)
                 stats.waterLines = stats.waterLines + 1
                 -- Passenger-only ship routes also identify ports, but must not create
                 -- cargo-platform demand. Require an actual freight cargo capacity.
-                if lineHasFreightCargo(lineEntity) then
+                local lineCargoIds = lineFreightCargoIds(lineEntity)
+                if next(lineCargoIds) ~= nil then
                     stats.freightWaterLines = stats.freightWaterLines + 1
                 else
                     isWaterLine = false
                 end
-            end
-
-            if isWaterLine then
-                local stops = {}
+                if isWaterLine then
+                    local stops = {}
                 for _, stop in ipairs(array(line.stops)) do
                     local groupId = stop.stationGroup
                     local stationIndex = tonumber(stop.station)
@@ -225,7 +225,8 @@ local function collectPortDemand(targetWarehouseIds)
                                         for _, stock in ipairs(array(stockList.stocks)) do
                                             local cargoId = tonumber(stock.cargoType) or stock.cargoType
                                             if stockKind(stock.type) == "output"
-                                                and cargoId ~= nil and cargoId >= 0 then
+                                                and cargoId ~= nil and cargoId >= 0
+                                                and lineCargoIds[tostring(cargoId)] ~= nil then
                                                 stats.sourceOutputStocks = stats.sourceOutputStocks + 1
                                                 seenCargo[tostring(cargoId)] = cargoId
                                             end
