@@ -344,6 +344,9 @@ local function inspect(entity)
     for _, row in ipairs(rows) do
         report[#report + 1] = "Intelligent Cargo Station: catchment item; " .. row
     end
+    for _, row in ipairs(portRows) do
+        report[#report + 1] = "Intelligent Cargo Station: " .. row
+    end
     for _, row in ipairs(demandRows) do
         report[#report + 1] = "Intelligent Cargo Station: town catchment demand; " .. row
     end
