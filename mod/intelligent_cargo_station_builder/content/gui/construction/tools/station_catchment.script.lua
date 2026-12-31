@@ -90,89 +90,82 @@ local function inspectPortCatchments(targetWarehouseIds)
     if not ok then
         return { "port scan FAILED; getEntitiesWithComponent(STATION): " .. tostring(stations) }
     end
-    local waterCarrier = api.type.Carrier and api.type.Carrier.WATER or nil
+
     local shipMode = api.type.TransportMode and api.type.TransportMode.SHIP or nil
     local smallShipMode = api.type.TransportMode and api.type.TransportMode.SMALL_SHIP or nil
     local scanned, portCount, matchedCount = 0, 0, 0
-    local groupFound, groupComponentFound, stationIndexed, carrierRead = 0, 0, 0, 0
+    local stopReads, shipLineMatches = 0, 0
 
     for _, station in ipairs(array(stations)) do
         scanned = scanned + 1
-        local groupOk, group = pcall(api.engine.system.stationGroupSystem.getStationGroup, station)
-        if groupOk and group ~= nil then
-            groupFound = groupFound + 1
-            local groupComponent = component(group, api.type.ComponentType.STATION_GROUP)
-            local stationIndex = nil
-            if groupComponent ~= nil then
-                groupComponentFound = groupComponentFound + 1
-                for index, member in ipairs(array(groupComponent.stations)) do
-                    if tostring(member) == tostring(station) then
-                        stationIndex = index - 1
-                        break
-                    end
-                end
-            end
-            if stationIndex ~= nil then
-                stationIndexed = stationIndexed + 1
-                -- station=-1 requests the superset across all stations/terminals.
-                -- TealDef specifies terminal=-1 only when station=-1.
-                -- The stationIndex is retained for diagnostics, not this aggregate query.
-                local carrierOk, carrierData = pcall(
-                    api.engine.system.stationGroupSystem.getCarriers, group, -1, -1
-                )
-                if carrierOk then
-                    carrierRead = carrierRead + 1
-                    local carriers = array(type(carrierData) == "table" and carrierData[1] or nil)
-                    local modes = array(type(carrierData) == "table" and carrierData[2] or nil)
-                    local isWater = false
-                    for _, carrier in ipairs(carriers) do
-                        if waterCarrier ~= nil and carrier == waterCarrier then isWater = true end
-                    end
-                    for _, mode in ipairs(modes) do
-                        if (shipMode ~= nil and mode == shipMode)
-                            or (smallShipMode ~= nil and mode == smallShipMode) then
-                            isWater = true
-                        end
-                    end
-                    if isWater then
-                        portCount = portCount + 1
-                        local catchmentOk, portCatchables = pcall(
-                            api.engine.system.catchmentAreaSystem.getStationCatchables, station, true
-                        )
-                        local warehouseRows, matches = {}, {}
-                        if catchmentOk then
-                            for _, catchable in ipairs(array(portCatchables)) do
-                                local warehouse = component(catchable, api.type.ComponentType.WAREHOUSE)
-                                if warehouse ~= nil then
-                                    local id = tostring(catchable)
-                                    local label = id .. ":" .. entityName(catchable)
-                                    warehouseRows[#warehouseRows + 1] = label
-                                    if targetWarehouseIds[id] then
-                                        matches[#matches + 1] = label
-                                        matchedCount = matchedCount + 1
-                                    end
-                                end
+        -- Follow the same route as the dashboard export:
+        -- lineSystem.getLineStopsForStation(station) -> line transport-mode union.
+        local stopsOk, stops = pcall(
+            api.engine.system.lineSystem.getLineStopsForStation, station
+        )
+        if stopsOk then
+            stopReads = stopReads + 1
+            local servingShipLine = false
+            local seenLines = {}
+            for _, stopInfo in pairs(stops or {}) do
+                local line = type(stopInfo) == "table" and (stopInfo[1] or stopInfo[0]) or stopInfo
+                if line ~= nil and not seenLines[tostring(line)] then
+                    seenLines[tostring(line)] = true
+                    local modesOk, modes = pcall(
+                        api.engine.util.line.getLineTransportModesUnion, line
+                    )
+                    if modesOk and type(modes) == "table" then
+                        for mode, enabled in pairs(modes) do
+                            if enabled and ((shipMode ~= nil and mode == shipMode)
+                                or (smallShipMode ~= nil and mode == smallShipMode)) then
+                                servingShipLine = true
+                                shipLineMatches = shipLineMatches + 1
+                                break
                             end
                         end
-                        table.sort(warehouseRows)
-                        table.sort(matches)
-                        rows[#rows + 1] = string.format(
-                            "port station=%s; name=%s; group=%s; stationIndex=%s; catchmentOk=%s; warehouses=[%s]; matchedTargetWarehouses=[%s]",
-                            tostring(station), entityName(station), tostring(group),
-                            tostring(stationIndex), tostring(catchmentOk),
-                            table.concat(warehouseRows, ","), table.concat(matches, ",")
-                        )
                     end
-                else
-                    rows[#rows + 1] = "station=" .. tostring(station) .. "; getCarriers FAILED=" .. tostring(carriers)
                 end
+                if servingShipLine then break end
             end
+
+            if servingShipLine then
+                portCount = portCount + 1
+                local catchmentOk, portCatchables = pcall(
+                    api.engine.system.catchmentAreaSystem.getStationCatchables, station, true
+                )
+                local warehouseRows, matches = {}, {}
+                if catchmentOk then
+                    for _, catchable in ipairs(array(portCatchables)) do
+                        local warehouse = component(catchable, api.type.ComponentType.WAREHOUSE)
+                        if warehouse ~= nil then
+                            local id = tostring(catchable)
+                            local label = id .. ":" .. entityName(catchable)
+                            warehouseRows[#warehouseRows + 1] = label
+                            if targetWarehouseIds[id] then
+                                matches[#matches + 1] = label
+                                matchedCount = matchedCount + 1
+                            end
+                        end
+                    end
+                end
+                table.sort(warehouseRows)
+                table.sort(matches)
+                rows[#rows + 1] = string.format(
+                    "port station=%s; name=%s; servingShipLine=true; catchmentOk=%s; warehouses=[%s]; matchedTargetWarehouses=[%s]",
+                    tostring(station), entityName(station), tostring(catchmentOk),
+                    table.concat(warehouseRows, ","), table.concat(matches, ",")
+                )
+            end
+        else
+            rows[#rows + 1] = "station=" .. tostring(station)
+                .. "; getLineStopsForStation FAILED=" .. tostring(stops)
         end
     end
+
     table.sort(rows)
     table.insert(rows, 1, string.format(
-        "port scan summary; stations=%d; groupsFound=%d; groupComponents=%d; stationIndexes=%d; carrierReads=%d; waterStations=%d; targetWarehouseMatches=%d",
-        scanned, groupFound, groupComponentFound, stationIndexed, carrierRead, portCount, matchedCount
+        "port scan summary; stations=%d; stopReads=%d; stationsWithShipLines=%d; shipLineMatches=%d; targetWarehouseMatches=%d",
+        scanned, stopReads, portCount, shipLineMatches, matchedCount
     ))
     return rows
 end
