@@ -77,6 +77,96 @@ local function stockKind(value)
     return "unknown(" .. tostring(value) .. ")"
 end
 
+
+local function entityName(entity)
+    local name = ""
+    pcall(function() name = api.engine.util.getEntityName(entity) or "" end)
+    return tostring(name)
+end
+
+local function inspectPortCatchments(targetWarehouseIds)
+    local rows = {}
+    local ok, stations = pcall(api.engine.getEntitiesWithComponent, api.type.ComponentType.STATION)
+    if not ok then
+        return { "port scan FAILED; getEntitiesWithComponent(STATION): " .. tostring(stations) }
+    end
+    local waterCarrier = api.type.Carrier and api.type.Carrier.WATER or nil
+    local shipMode = api.type.TransportMode and api.type.TransportMode.SHIP or nil
+    local smallShipMode = api.type.TransportMode and api.type.TransportMode.SMALL_SHIP or nil
+    local scanned, portCount, matchedCount = 0, 0, 0
+
+    for _, station in ipairs(array(stations)) do
+        scanned = scanned + 1
+        local groupOk, group = pcall(api.engine.system.stationGroupSystem.getStationGroup, station)
+        if groupOk and group ~= nil then
+            local groupComponent = component(group, api.type.ComponentType.STATION_GROUP)
+            local stationIndex = nil
+            if groupComponent ~= nil then
+                for index, member in ipairs(array(groupComponent.stations)) do
+                    if tostring(member) == tostring(station) then
+                        stationIndex = index - 1
+                        break
+                    end
+                end
+            end
+            if stationIndex ~= nil then
+                local carrierOk, carriers, modes = pcall(
+                    api.engine.system.stationGroupSystem.getCarriers, group, stationIndex, -1
+                )
+                if carrierOk then
+                    local isWater = false
+                    for _, carrier in ipairs(array(carriers)) do
+                        if waterCarrier ~= nil and carrier == waterCarrier then isWater = true end
+                    end
+                    for _, mode in ipairs(array(modes)) do
+                        if (shipMode ~= nil and mode == shipMode)
+                            or (smallShipMode ~= nil and mode == smallShipMode) then
+                            isWater = true
+                        end
+                    end
+                    if isWater then
+                        portCount = portCount + 1
+                        local catchmentOk, portCatchables = pcall(
+                            api.engine.system.catchmentAreaSystem.getStationCatchables, station, true
+                        )
+                        local warehouseRows, matches = {}, {}
+                        if catchmentOk then
+                            for _, catchable in ipairs(array(portCatchables)) do
+                                local warehouse = component(catchable, api.type.ComponentType.WAREHOUSE)
+                                if warehouse ~= nil then
+                                    local id = tostring(catchable)
+                                    local label = id .. ":" .. entityName(catchable)
+                                    warehouseRows[#warehouseRows + 1] = label
+                                    if targetWarehouseIds[id] then
+                                        matches[#matches + 1] = label
+                                        matchedCount = matchedCount + 1
+                                    end
+                                end
+                            end
+                        end
+                        table.sort(warehouseRows)
+                        table.sort(matches)
+                        rows[#rows + 1] = string.format(
+                            "port station=%s; name=%s; group=%s; stationIndex=%s; catchmentOk=%s; warehouses=[%s]; matchedTargetWarehouses=[%s]",
+                            tostring(station), entityName(station), tostring(group),
+                            tostring(stationIndex), tostring(catchmentOk),
+                            table.concat(warehouseRows, ","), table.concat(matches, ",")
+                        )
+                    end
+                else
+                    rows[#rows + 1] = "station=" .. tostring(station) .. "; getCarriers FAILED=" .. tostring(carriers)
+                end
+            end
+        end
+    end
+    table.sort(rows)
+    table.insert(rows, 1, string.format(
+        "port scan summary; stations=%d; waterStations=%d; targetWarehouseMatches=%d",
+        scanned, portCount, matchedCount
+    ))
+    return rows
+end
+
 local function inspect(entity)
     if ops == nil then
         emit("Intelligent Cargo Station: catchment inspection unavailable; Advanced Station Editor could not be loaded.")
@@ -99,6 +189,7 @@ local function inspect(entity)
 
     local rows, industryCount, warehouseCount, townBuildingCount, ignored = {}, 0, 0, 0, 0
     local townDemandByCargo = {}
+    local targetWarehouseIds = {}
     for _, catchable in ipairs(array(catchables)) do
         local industry = component(catchable, api.type.ComponentType.INDUSTRY)
         local warehouse = nil
@@ -114,6 +205,7 @@ local function inspect(entity)
                 kind = "warehouse"
                 stockList = warehouse.stockList
                 warehouseCount = warehouseCount + 1
+                targetWarehouseIds[tostring(catchable)] = true
             else
                 townBuilding = component(catchable, api.type.ComponentType.TOWN_BUILDING)
                 if townBuilding ~= nil then
@@ -229,6 +321,8 @@ local function inspect(entity)
         end
     end
 
+    local portRows = inspectPortCatchments(targetWarehouseIds)
+
     local demandRows = {}
     for cargoId, demand in pairs(townDemandByCargo) do
         table.sort(demand.buildings)
@@ -273,7 +367,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             return {
                 param = {
                     recipe = constructionReactUtil.SimpleTooltipRecipe,
-                    param = { message = { message = "List catchment industries, warehouses and town-building cargo receivers (read-only)." } },
+                    param = { message = { message = "List catchment cargo receivers and identify port warehouses by matching water-station catchments (read-only)." } },
                 },
             }
         end,
@@ -294,7 +388,7 @@ M.getDefinition_catchment = function(constructionDefinition, _repository, _param
         icon = { icon = icon, lockedIcon = icon },
         previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
         name = "Inspect station catchment",
-        description = "List catchment industries, warehouses and town-building cargo receivers. Read-only.",
+        description = "List catchment cargo receivers and match warehouses against water-station catchments. Read-only.",
         action = "ACTION_CUSTOM",
         availability = { yearFrom = 0, yearTo = 0 },
         params = {},
