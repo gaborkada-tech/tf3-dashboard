@@ -170,65 +170,62 @@ local function collectPortDemand(targetWarehouseIds)
 
             if isWaterLine then
                 stats.waterLines = stats.waterLines + 1
-                -- Passenger-only ship routes also identify ports, but must not create
-                -- cargo-platform demand. Require an actual freight cargo capacity.
+                -- Passenger-only ship routes identify ports too, but must not create
+                -- cargo-platform demand. Require freight capacity and match its cargo IDs.
                 local lineCargoIds = lineFreightCargoIds(lineEntity)
                 if next(lineCargoIds) ~= nil then
                     stats.freightWaterLines = stats.freightWaterLines + 1
-                else
-                    isWaterLine = false
-                end
-                if isWaterLine then
                     local stops = {}
-                for _, stop in ipairs(array(line.stops)) do
-                    local groupId = stop.stationGroup
-                    local stationIndex = tonumber(stop.station)
-                    if groupId ~= nil and stationIndex ~= nil and stationIndex >= 0 then
-                        local group = component(groupId, api.type.ComponentType.STATION_GROUP)
-                        local groupStations = array(group and group.stations)
-                        local stationEntity = groupStations[stationIndex + 1]
-                        if stationEntity ~= nil then
-                            local catchmentOk, catchables = pcall(
-                                api.engine.system.catchmentAreaSystem.getStationCatchables,
-                                stationEntity, true
-                            )
-                            stops[#stops + 1] = {
-                                entity = stationEntity,
-                                catchables = catchmentOk and array(catchables) or {},
-                                catchmentOk = catchmentOk,
-                            }
+                    for _, stop in ipairs(array(line.stops)) do
+                        local groupId = stop.stationGroup
+                        local stationIndex = tonumber(stop.station)
+                        if groupId ~= nil and stationIndex ~= nil and stationIndex >= 0 then
+                            local group = component(groupId, api.type.ComponentType.STATION_GROUP)
+                            local groupStations = array(group and group.stations)
+                            local stationEntity = groupStations[stationIndex + 1]
+                            if stationEntity ~= nil then
+                                local catchmentOk, catchables = pcall(
+                                    api.engine.system.catchmentAreaSystem.getStationCatchables,
+                                    stationEntity, true
+                                )
+                                stops[#stops + 1] = {
+                                    entity = stationEntity,
+                                    catchables = catchmentOk and array(catchables) or {},
+                                    catchmentOk = catchmentOk,
+                                }
+                            end
                         end
                     end
-                end
 
-                local lineMatchesTarget = false
-                for _, stopData in ipairs(stops) do
-                    for _, catchable in ipairs(stopData.catchables) do
-                        if targetWarehouseIds[tostring(catchable)] then
-                            lineMatchesTarget = true
-                            seenWarehouse[tostring(catchable)] = true
-                        end
-                    end
-                end
-
-                if lineMatchesTarget then
-                    stats.matchedLines = stats.matchedLines + 1
-                    -- The cargo delivered by all ship routes into the matched warehouse(s)
-                    -- is represented once per cargo type, not once per producer or line.
+                    local lineMatchesTarget = false
                     for _, stopData in ipairs(stops) do
-                        if stopData.catchmentOk then
-                            for _, catchable in ipairs(stopData.catchables) do
-                                local industry = component(catchable, api.type.ComponentType.INDUSTRY)
-                                if industry ~= nil then
-                                    local stockList = component(industry.stockList, api.type.ComponentType.STOCK_LIST)
-                                    if stockList ~= nil then
-                                        for _, stock in ipairs(array(stockList.stocks)) do
-                                            local cargoId = tonumber(stock.cargoType) or stock.cargoType
-                                            if stockKind(stock.type) == "output"
-                                                and cargoId ~= nil and cargoId >= 0
-                                                and lineCargoIds[tostring(cargoId)] ~= nil then
-                                                stats.sourceOutputStocks = stats.sourceOutputStocks + 1
-                                                seenCargo[tostring(cargoId)] = cargoId
+                        for _, catchable in ipairs(stopData.catchables) do
+                            if targetWarehouseIds[tostring(catchable)] then
+                                lineMatchesTarget = true
+                                seenWarehouse[tostring(catchable)] = true
+                            end
+                        end
+                    end
+
+                    if lineMatchesTarget then
+                        stats.matchedLines = stats.matchedLines + 1
+                        -- Aggregate all producers/routes into the matched warehouse(s)
+                        -- once per cargo type, not once per producer or line.
+                        for _, stopData in ipairs(stops) do
+                            if stopData.catchmentOk then
+                                for _, catchable in ipairs(stopData.catchables) do
+                                    local industry = component(catchable, api.type.ComponentType.INDUSTRY)
+                                    if industry ~= nil then
+                                        local stockList = component(industry.stockList, api.type.ComponentType.STOCK_LIST)
+                                        if stockList ~= nil then
+                                            for _, stock in ipairs(array(stockList.stocks)) do
+                                                local cargoId = tonumber(stock.cargoType) or stock.cargoType
+                                                if stockKind(stock.type) == "output"
+                                                    and cargoId ~= nil and cargoId >= 0
+                                                    and lineCargoIds[tostring(cargoId)] ~= nil then
+                                                    stats.sourceOutputStocks = stats.sourceOutputStocks + 1
+                                                    seenCargo[tostring(cargoId)] = cargoId
+                                                end
                                             end
                                         end
                                     end
