@@ -569,13 +569,13 @@ local function convert(entity)
         emit("Intelligent Cargo Station: expansion DRY-RUN; no additional platforms required.")
     elseif expansion == nil then
         emit("Intelligent Cargo Station: expansion DRY-RUN FAILED; missing={" .. table.concat(missingText, ";") ..
-            "}; reason=" .. tostring(expansionError) .. "; stationUnchanged=true")
+            "}; reason=" .. tostring(expansionError) .. "; expansionOnlyInMemory=true; expansionNotApplied=true")
     else
         emit("Intelligent Cargo Station: expansion DRY-RUN READY; missing={" .. table.concat(missingText, ";") ..
             "}; newCargoPlatforms=" .. tostring(expansion.cargo) ..
             "; newTrackColumns=" .. tostring(expansion.tracks) ..
             "; pairs=[" .. table.concat(expansion.rows, ",") ..
-            "]; everyNewPlatformHasAdjacentTrack=true; stationUnchanged=true")
+            "]; everyNewPlatformHasAdjacentTrack=true; expansionOnlyInMemory=true; expansionNotApplied=true")
     end
 
     if conversions == 0 then
