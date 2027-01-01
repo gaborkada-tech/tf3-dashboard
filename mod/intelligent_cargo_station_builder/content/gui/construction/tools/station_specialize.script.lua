@@ -606,23 +606,58 @@ local function convert(entity)
 
     local beforeCount, beforeSignature = countModules(modules), signature(modules)
     local expectedSignature = signature(newModules)
-    local newParams = ops.getRebuildParams(con)
-    if type(newParams) ~= "table" then emit("Intelligent Cargo Station: specialization aborted; rebuild params unavailable."); return end
+
+    -- Combine ASE widening and platform specialization into one construction rebuild.
+    -- This preserves ASE's width/length parameters instead of rebuilding back to the
+    -- original narrow construction with only the changed modules.
+    local currentWidth, widthExact = ops.stationWidthLimit(conEntity)
+    local widenPlan = nil
+    local newParams, rollbackParams, targetConstruction = nil, nil, nil
+    if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
+        local widenOk, result = pcall(ops.planWiden, conEntity, TARGET_WIDTH, { rawEntity = entity })
+        if not widenOk or type(result) ~= "table" or result.ok ~= true then
+            local reason = widenOk and type(result) == "table" and result.reason or tostring(result)
+            emit("Intelligent Cargo Station: specialization aborted; width plan failed; currentWidth=" ..
+                tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) .. "; reason=" .. tostring(reason))
+            return
+        end
+        widenPlan = result
+        newParams = widenPlan.newParams
+        targetConstruction = widenPlan.report and widenPlan.report.res
+        rollbackParams = widenPlan.rollback and widenPlan.rollback.params
+        if type(newParams) ~= "table" or type(rollbackParams) ~= "table"
+            or type(targetConstruction) ~= "string" or targetConstruction == "" then
+            emit("Intelligent Cargo Station: specialization aborted; ASE width plan is incomplete.")
+            return
+        end
+    else
+        newParams = ops.getRebuildParams(con)
+        rollbackParams = ops.getRebuildParams(con)
+        if type(newParams) ~= "table" or type(rollbackParams) ~= "table" then
+            emit("Intelligent Cargo Station: specialization aborted; rebuild or rollback params unavailable.")
+            return
+        end
+    end
     newParams.modules = newModules
-    local rollbackParams = ops.getRebuildParams(con)
-    if type(rollbackParams) ~= "table" then emit("Intelligent Cargo Station: specialization aborted; rollback params unavailable."); return end
     rollbackParams.modules = modules
 
-    local proposalOk, proposal = pcall(api.engine.util.proposal.createProposalReplaceConstruction, conEntity, newParams, nil)
+    local proposalOk, proposal = pcall(
+        api.engine.util.proposal.createProposalReplaceConstruction,
+        conEntity, newParams, targetConstruction
+    )
     if not proposalOk or proposal == nil then
         emit("Intelligent Cargo Station: specialization aborted; proposal failed: " .. tostring(proposal)); return
     end
     local plan = {
         ok = true, mode = "module", proposal = proposal,
         report = { action = "module", atI = universal[1].i },
-        conEntity = conEntity, conFile = con.fileName, rawEntity = entity,
+        conEntity = conEntity, conFile = targetConstruction or con.fileName, rawEntity = entity,
         oldModules = modules, rollback = { entity = conEntity, params = rollbackParams },
     }
+    emit("Intelligent Cargo Station: rebuild plan; currentWidth=" .. tostring(currentWidth) ..
+        "; targetWidth=99; wideningApplied=" .. tostring(widenPlan ~= nil) ..
+        "; targetConstruction=" .. tostring(targetConstruction or con.fileName) ..
+        "; aseForwardDist=" .. tostring(newParams.aseForwardDist))
     local applyOk, applyResult = pcall(ops.apply, plan, function(success, rolledBack)
         local status, details = "FAILED", "commandSuccess=" .. tostring(success) .. "; rolledBack=" .. tostring(rolledBack)
         if success == true and rolledBack ~= true then
@@ -631,10 +666,15 @@ local function convert(entity)
             if after and after.params and type(after.params.modules) == "table" then
                 local afterModules = after.params.modules
                 local preserved = countModules(afterModules) == beforeCount and signature(afterModules) == expectedSignature
-                status = preserved and "VERIFIED" or "VERIFY_FAILED"
+                local afterWidth, afterWidthExact = ops.stationWidthLimit(newEntity)
+                local widthVerified = afterWidth == TARGET_WIDTH and afterWidthExact == true
+                status = (preserved and widthVerified) and "VERIFIED" or "VERIFY_FAILED"
                 details = details .. "; modulesBefore=" .. tostring(beforeCount) ..
                     "; modulesAfter=" .. tostring(countModules(afterModules)) ..
-                    "; moduleSnapshotMatchesPlan=" .. tostring(preserved)
+                    "; moduleSnapshotMatchesPlan=" .. tostring(preserved) ..
+                    "; widthAfter=" .. tostring(afterWidth) ..
+                    "; widthExact=" .. tostring(afterWidthExact) ..
+                    "; widthVerified=" .. tostring(widthVerified)
             else
                 status = "VERIFY_FAILED"; details = details .. "; postBuildConstructionUnreadable=true"
             end
