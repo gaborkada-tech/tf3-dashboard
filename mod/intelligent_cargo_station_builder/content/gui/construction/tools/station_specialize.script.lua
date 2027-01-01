@@ -525,6 +525,9 @@ local function convert(entity)
                     if d and d.kind == "track" then newTrackI = d.i end
                 end
                 if newTrackI == nil then return nil, "track_insert_added_no_track_slots" end
+                if newTrackI ~= cargoI + 2 then
+                    return nil, "cargo_track_not_adjacent:cargoI=" .. tostring(cargoI) .. ";trackI=" .. tostring(newTrackI)
+                end
                 projected = trackModules
                 addedTrack = addedTrack + 1
                 local overlap = layout.findOverlap(projected)
@@ -535,7 +538,14 @@ local function convert(entity)
                 if projectedHi > slotHi then
                     return nil, "station_slot_limit_exceeded:occupiedHi=" .. tostring(projectedHi) .. ";slotHi=" .. tostring(slotHi)
                 end
-                pairRows[#pairRows + 1] = row.name .. "@cargoI=" .. tostring(cargoI) .. ";trackI=" .. tostring(newTrackI)
+                local cargoSlotIds, trackSlotIds = {}, {}
+                for _, j in ipairs(PLATFORM_SEGMENTS) do
+                    cargoSlotIds[#cargoSlotIds + 1] = tostring(CARGO_BASE + 1000 * cargoI + 10 * j)
+                    trackSlotIds[#trackSlotIds + 1] = tostring(8400000 + 1000 * newTrackI + 10 * j)
+                end
+                pairRows[#pairRows + 1] = row.name .. "@cargoI=" .. tostring(cargoI) ..
+                    ";trackI=" .. tostring(newTrackI) .. ";cargoSlots=[" .. table.concat(cargoSlotIds, ",") ..
+                    "];trackSlots=[" .. table.concat(trackSlotIds, ",") .. "]"
                 curLo, curHi = layout.occupiedRange(projected)
             end
         end
@@ -544,6 +554,15 @@ local function convert(entity)
 
     local expansion, expansionError
     if #missing > 0 then expansion, expansionError = planExpansion(newModules) end
+    local demandBreakdown = {}
+    for _, className in ipairs(CLASS_ORDER) do
+        demandBreakdown[#demandBreakdown + 1] = className ..
+            ":demand=" .. tostring(demand[className]) ..
+            ";specialized=" .. tostring(existingSpecialized[className]) ..
+            ";universalAssigned=" .. tostring(universalAssigned[className]) ..
+            ";missing=" .. tostring(math.max(0, demand[className] - existingSpecialized[className] - universalAssigned[className]))
+    end
+    emit("Intelligent Cargo Station: expansion demand breakdown; " .. table.concat(demandBreakdown, " | "))
     local missingText = {}
     for _, row in ipairs(missing) do missingText[#missingText + 1] = row.name .. "=" .. tostring(row.count) end
     if #missing == 0 then
