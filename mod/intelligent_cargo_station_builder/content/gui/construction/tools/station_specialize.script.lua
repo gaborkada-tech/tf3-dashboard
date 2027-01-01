@@ -17,6 +17,25 @@ layout = loadModule("advanced_station_editor::/bg_editor/bg_layout.lua")
 local CARGO_BASE = 6400000
 local CLASS_ORDER = { "liquid", "bulk", "flatbed", "goods" }
 local CLASS_SUFFIX = { liquid = "_liquid", bulk = "_bulk", flatbed = "_flatbed", goods = "_goods" }
+local function normalizeCargoResource(name)
+    local base = name
+    local changed = true
+    while changed do
+        changed = false
+        for _, className in ipairs(CLASS_ORDER) do
+            local normalized, count = string.gsub(base, CLASS_SUFFIX[className] .. "%.module$", ".module")
+            if count > 0 then
+                base = normalized
+                changed = true
+                break
+            end
+        end
+    end
+    return base
+end
+local function isUniversalCargoResource(name)
+    return type(name) == "string" and name == normalizeCargoResource(name)
+end
 local PLATFORM_SEGMENTS = { -3, -2, -1, 0, 1, 2, 3, 4 }
 local TARGET_WIDTH = 99
 
@@ -126,7 +145,9 @@ local function attachModuleMetadata(modules)
                 local moduleRep = api.res and api.res.moduleRep
                 if moduleRep == nil then error("api.res.moduleRep_unavailable") end
                 local moduleId = moduleRep.find(name)
-                if moduleId == nil then error("moduleRep.find_returned_nil") end
+                if type(moduleId) ~= "number" or moduleId < 0 then
+                    error("moduleRep.find_failed:" .. tostring(moduleId) .. ":resource=" .. name)
+                end
                 local desc = moduleRep.get(moduleId)
                 if desc == nil then error("moduleRep.get_returned_nil") end
                 if type(desc.metadata) ~= "table" then
@@ -410,7 +431,7 @@ local function convert(entity, afterWiden)
         local complete = true
         for _, j in ipairs(PLATFORM_SEGMENTS) do if platform.slots[j] == nil then complete = false end end
         local name = tostring(platform.resource or "")
-        platform.universal = platform.valid and complete and string.match(name, "platform_cargo_era_[^/]+%.module$") ~= nil
+        platform.universal = platform.valid and complete and string.match(name, "platform_cargo_era_[^/]+%.module$") ~= nil and isUniversalCargoResource(name)
         if platform.universal then
             universal[#universal + 1] = platform
         elseif platform.valid and complete then
@@ -578,10 +599,9 @@ local function convert(entity, afterWiden)
         if trackTemplate == nil then return nil, "no_existing_track_asset_template" end
         -- Normalize a specialized sample (e.g. *_goods.module) back to its era base
         -- before adding the requested specialization suffix.
-        local cargoBase = cargoTemplate
-        for _, className in ipairs(CLASS_ORDER) do
-            local normalized, count = string.gsub(cargoBase, CLASS_SUFFIX[className] .. "%.module$", ".module")
-            if count > 0 then cargoBase = normalized; break end
+        local cargoBase = normalizeCargoResource(cargoTemplate)
+        if not isUniversalCargoResource(cargoBase) then
+            return nil, "cargo_asset_template_could_not_be_normalized:" .. tostring(cargoTemplate)
         end
         local trackAsset = ops.retargetTrack(con, trackTemplate)
         local lo, slotHi = ops.stationLimits(con)
