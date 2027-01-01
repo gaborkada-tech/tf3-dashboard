@@ -112,19 +112,24 @@ end
 local function attachModuleMetadata(modules)
     local count, missing = 0, {}
     for id, entry in pairs(modules or {}) do
-        local name = layout.entryName(entry)
-        if type(name) ~= "string" or name == "" then
-            missing[#missing + 1] = tostring(id) .. ":missing_name"
+        local nameOk, name = pcall(layout.entryName, entry)
+        if not nameOk or type(name) ~= "string" or name == "" then
+            missing[#missing + 1] = tostring(id) .. ":missing_name:" .. tostring(name)
         else
-            local okFind, moduleId = pcall(api.res.moduleRep.find, name)
-            local desc = nil
-            if okFind and moduleId ~= nil then
-                local okGet, value = pcall(api.res.moduleRep.get, moduleId)
-                if okGet then desc = value end
-            end
-            local metadata = desc and desc.metadata or nil
-            if type(metadata) ~= "table" then
-                missing[#missing + 1] = tostring(id) .. ":" .. name
+            local lookupOk, metadata, lookupError = pcall(function()
+                local moduleRep = api.res and api.res.moduleRep
+                if moduleRep == nil then error("api.res.moduleRep_unavailable") end
+                local moduleId = moduleRep.find(name)
+                if moduleId == nil then error("moduleRep.find_returned_nil") end
+                local desc = moduleRep.get(moduleId)
+                if desc == nil then error("moduleRep.get_returned_nil") end
+                if type(desc.metadata) ~= "table" then
+                    error("descriptor_metadata_not_table:" .. tostring(desc.metadata))
+                end
+                return desc.metadata
+            end)
+            if not lookupOk or type(metadata) ~= "table" then
+                missing[#missing + 1] = tostring(id) .. ":" .. name .. ":" .. tostring(metadata or lookupError)
             else
                 if type(entry) ~= "table" then
                     entry = { name = name, variant = 0 }
@@ -135,10 +140,7 @@ local function attachModuleMetadata(modules)
             end
         end
     end
-    if #missing > 0 then
-        return false, count, missing
-    end
-    return true, count, missing
+    return #missing == 0, count, missing
 end
 
 local function lineFreightCargoIds(lineEntity)
@@ -522,7 +524,10 @@ local function convert(entity, afterWiden)
             emit("Intelligent Cargo Station: widening RESULT VERIFIED; width=" ..
                 tostring(verifiedWidth) .. "; widthExact=" .. tostring(verifiedExact) ..
                 "; continuing with fresh station geometry=true")
-            convert(entity, true)
+            local continueOk, continueError = pcall(convert, entity, true)
+            if not continueOk then
+                emit("Intelligent Cargo Station: post-widen specialization ERROR; " .. tostring(continueError))
+            end
         end)
         if not applyOk or applyResult == false then
             emit("Intelligent Cargo Station: widening APPLY DISPATCH FAILED; applyOk=" ..
@@ -832,7 +837,12 @@ local function convert(entity, afterWiden)
             return
         end
     end
-    local metadataOk, metadataCount, metadataMissing = attachModuleMetadata(newModules)
+    emit("Intelligent Cargo Station: module metadata resolution BEGIN; modules=" .. tostring(countModules(newModules)))
+    local metadataCallOk, metadataOk, metadataCount, metadataMissing = pcall(attachModuleMetadata, newModules)
+    if not metadataCallOk then
+        emit("Intelligent Cargo Station: specialization aborted; module metadata resolver ERROR: " .. tostring(metadataOk))
+        return
+    end
     if not metadataOk then
         emit("Intelligent Cargo Station: specialization aborted; module metadata resolution failed; resolved=" ..
             tostring(metadataCount) .. "; missing=[" .. table.concat(metadataMissing, ",") .. "]")
