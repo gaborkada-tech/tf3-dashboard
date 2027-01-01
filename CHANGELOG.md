@@ -2,6 +2,10 @@
 
 Mod revision and companion version are released together (see README, Install). Public notes on mod.io carry the latest entry only.
 
+## Companion 0.20.2 - 1 January 2027
+
+- Optional automatic bus and tram purchases. A line's purchase need must remain active for two full in-game days; purchases are sent only while the game is running, unpaused and accepting dashboard commands. The oldest waiting request is handled first, with a maximum of one vehicle purchase per in-game day. Manual purchases remain available and also count toward that day's limit.
+
 ## Companion 0.20.1 - 17 November 2026 (mod revision 31)
 
 - Lighter journal export. The [mod](https://mod.io/g/transportfever3/m/second-screen-dashboard) wrote each line's finance charts as one small table per point; mod revision 31 writes each chart as two comma-joined strings (dates, amounts). On a 156-line save the journal file went from 2.7 MB to 0.9 MB and the longest frame spent writing it from 323 ms to 88-126 ms (measured 17 November 2026, one session each, same save), so the hitch every time the journal is written is much shorter. Nothing changes on screen.
