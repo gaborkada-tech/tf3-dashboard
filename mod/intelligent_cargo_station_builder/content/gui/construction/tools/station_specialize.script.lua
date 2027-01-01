@@ -504,7 +504,7 @@ local function convert(entity, afterWiden)
         "; wideningPlanned=" .. tostring(type(widenPlan) == "table") ..
         "; expansionHardIMax=" .. tostring(expansionHardIMax))
 
-    -- Dry-run expansion planner: append any remaining required cargo platforms.
+    -- Expansion planner: append any remaining required cargo platforms.
     -- This only mutates an in-memory copy. No proposal/command is created here.
     local missing = {}
     for _, className in ipairs(CLASS_ORDER) do
@@ -656,19 +656,19 @@ local function convert(entity, afterWiden)
     local missingText = {}
     for _, row in ipairs(missing) do missingText[#missingText + 1] = row.name .. "=" .. tostring(row.count) end
     if #missing == 0 then
-        emit("Intelligent Cargo Station: expansion DRY-RUN; no additional platforms required.")
+        emit("Intelligent Cargo Station: expansion PLAN; no additional platforms required.")
     elseif expansion == nil then
-        emit("Intelligent Cargo Station: expansion DRY-RUN FAILED; missing={" .. table.concat(missingText, ";") ..
+        emit("Intelligent Cargo Station: expansion PLAN FAILED; missing={" .. table.concat(missingText, ";") ..
             "}; reason=" .. tostring(expansionError) .. "; expansionOnlyInMemory=true; expansionNotApplied=true")
     else
-        emit("Intelligent Cargo Station: expansion DRY-RUN READY; missing={" .. table.concat(missingText, ";") ..
+        emit("Intelligent Cargo Station: expansion PLAN READY; missing={" .. table.concat(missingText, ";") ..
             "}; newCargoPlatforms=" .. tostring(expansion.cargo) ..
             "; newTrackColumns=" .. tostring(expansion.tracks) ..
             "; pairs=[" .. table.concat(expansion.rows, ",") ..
             "]; currentSlotMax=" .. tostring(expansion.currentSlotMax) ..
             "; plannedHardIMax=" .. tostring(expansion.hardIMax) ..
             "; targetWidth=" .. tostring(TARGET_WIDTH) ..
-            "; everyNewPlatformHasAdjacentTrack=true; expansionOnlyInMemory=true; expansionNotApplied=true")
+            "; everyNewPlatformHasAdjacentTrack=true; expansionPlanOnlyInMemory=true")
     end
 
     if #missing > 0 and expansion == nil then
@@ -689,9 +689,8 @@ local function convert(entity, afterWiden)
     local beforeCount = countModules(modules)
     local expectedCount, expectedSignature = countModules(newModules), signature(newModules)
 
-    -- Combine ASE widening and platform specialization into one construction rebuild.
-    -- This preserves ASE's width/length parameters instead of rebuilding back to the
-    -- original narrow construction with only the changed modules.
+    -- The station has already been widened in a separate rebuild. Apply platform
+    -- specialization and any planned platform/track expansion together here.
     local newParams, rollbackParams, targetConstruction = nil, nil, nil
     if type(widenPlan) == "table" then
         newParams = widenPlan.newParams
