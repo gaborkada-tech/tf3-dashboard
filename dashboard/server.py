@@ -50,6 +50,9 @@ CMD_DIR_FIXED = False          # True when --cmd-dir / config.json / env pins th
 _cmd_dir_checked = [0.0]
 CMD_DISABLED = False
 _cmd_lock = threading.Lock()
+_AUTO_BUY_LOCK = threading.RLock()
+_AUTO_BUY_STATE: dict = {"enabled": False, "pending": {}, "last_buy_day": {}}
+_AUTO_BUY_THREAD_STARTED = False
 # Requests are answered only when the Host header names this server. Without this check a page whose domain is made
 # to resolve to 127.0.0.1 (DNS rebinding) could read the whole API and post to it from the player's own browser.
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -192,6 +195,121 @@ def write_activity(line=None, quiet=False, town=None) -> dict:
         tmp.write_text(body, encoding="utf-8")
         tmp.replace(target)
     return {"id": aid}
+
+
+def _auto_buy_path() -> Path:
+    return DB_PATH.parent / "auto_vehicle_buy.json"
+
+
+def _auto_buy_save_locked() -> None:
+    path = _auto_buy_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_AUTO_BUY_STATE, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _auto_buy_load() -> None:
+    global _AUTO_BUY_STATE
+    try:
+        value = json.loads(_auto_buy_path().read_text(encoding="utf-8"))
+        if isinstance(value, dict):
+            _AUTO_BUY_STATE = {
+                "enabled": value.get("enabled") is True,
+                "pending": value.get("pending") if isinstance(value.get("pending"), dict) else {},
+                "last_buy_day": value.get("last_buy_day") if isinstance(value.get("last_buy_day"), dict) else {},
+            }
+    except (OSError, ValueError):
+        pass
+
+
+def api_auto_buy(q: dict) -> dict:
+    with _AUTO_BUY_LOCK:
+        return {"enabled": _AUTO_BUY_STATE["enabled"],
+                "pending": len(_AUTO_BUY_STATE["pending"]),
+                "days_required": 2, "daily_limit": 1}
+
+
+def set_auto_buy(body: dict) -> dict:
+    if not isinstance(body.get("enabled"), bool):
+        raise ValueError("enabled must be true or false")
+    with _AUTO_BUY_LOCK:
+        _AUTO_BUY_STATE["enabled"] = body["enabled"]
+        # Disabling cancels all accumulated waiting time: re-enabling starts a fresh two-day period.
+        if not body["enabled"]:
+            _AUTO_BUY_STATE["pending"] = {}
+        _auto_buy_save_locked()
+        return api_auto_buy({})
+
+
+def _auto_buy_mark_purchase(gid: int, day_number: int) -> None:
+    with _AUTO_BUY_LOCK:
+        _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
+        _auto_buy_save_locked()
+
+
+def _auto_buy_worker() -> None:
+    while True:
+        try:
+            with _AUTO_BUY_LOCK:
+                enabled = _AUTO_BUY_STATE["enabled"]
+            if enabled and not CMD_DISABLED:
+                live = _live_state()
+                gid = live.get("latest_gid")
+                if live.get("fresh") and gid is not None:
+                    snap = one("""SELECT game_time_ms, year, month, day, speed, accept_commands
+                                  FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1""", (gid,))
+                    if snap and all(snap.get(k) is not None for k in ("year", "month", "day")):
+                        day_number = datetime.date(int(snap["year"]), int(snap["month"]), int(snap["day"])).toordinal()
+                        needs = api_vehicle_needs({})
+                        active = {}
+                        for line in needs.get("lines", []):
+                            kind = line.get("vehicle_type")
+                            if kind not in ("BUS", "TRAM") or int(line.get("buy_count") or 0) <= 0:
+                                continue
+                            line_id = int(line["line_id"])
+                            key = f"{gid}:{kind}:{line_id}"
+                            active[key] = {"game_id": int(gid), "vehicle_type": kind,
+                                           "line_id": line_id, "line_name": line.get("line_name")}
+                        with _AUTO_BUY_LOCK:
+                            if not _AUTO_BUY_STATE["enabled"]:
+                                time.sleep(5)
+                                continue
+                            pending = _AUTO_BUY_STATE["pending"]
+                            # Remove vanished requests; if the game date moved backwards after loading an older save,
+                            # restart that request's two-day clock.
+                            for key in list(pending):
+                                if key.startswith(f"{gid}:") and key not in active:
+                                    del pending[key]
+                            for key, item in active.items():
+                                old = pending.get(key)
+                                if not isinstance(old, dict) or day_number < int(old.get("first_day", day_number)):
+                                    pending[key] = {**item, "first_day": day_number}
+                                else:
+                                    pending[key].update(item)
+                            ready = []
+                            if float(snap.get("speed") or 0) > 0 and snap.get("accept_commands") == 1:
+                                for key, item in pending.items():
+                                    if not key.startswith(f"{gid}:"):
+                                        continue
+                                    first_day = int(item.get("first_day", day_number))
+                                    if day_number - first_day >= 2:
+                                        ready.append((first_day, item["line_id"], item["vehicle_type"], key))
+                                last_day = int(_AUTO_BUY_STATE["last_buy_day"].get(str(gid), -1))
+                                if ready and day_number > last_day:
+                                    ready.sort()
+                                    _, line_id, vehicle_type, key = ready[0]
+                                    try:
+                                        write_command("vehicle_buy", {"line": int(line_id)})
+                                        _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
+                                        pending[key]["last_purchase_day"] = day_number
+                                        console.say(f"automatic vehicle purchase sent: {vehicle_type} line #{line_id}", "ok")
+                                    except (ValueError, OSError) as exc:
+                                        console.say(f"automatic vehicle purchase failed: {exc}", "warn")
+                            _auto_buy_save_locked()
+        except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+            console.say(f"automatic vehicle purchase check failed: {exc}", "warn")
+        time.sleep(10)
 
 
 def db() -> sqlite3.Connection:
@@ -4970,6 +5088,7 @@ ROUTES = {
     "/api/town_history": api_town_history, "/api/industries": api_industries, "/api/supply_chain": api_supply_chain, "/api/industry_history": api_industry_history, "/api/stations": api_stations,
     "/api/station_history": api_station_history, "/api/depots": api_depots, "/api/map": api_map, "/api/map_cargo": api_map_cargo, "/api/geo": api_geo, "/api/heightmap": api_heightmap, "/api/line_paths": api_line_paths, "/api/distance": api_distance, "/api/travellings": api_travellings, "/api/diag": api_diag, "/api/views": api_views,
     "/api/games": api_games, "/api/music": api_music, "/api/models": api_models, "/api/line_finance": api_line_finance,
+    "/api/auto_buy": api_auto_buy,
 }
 
 POST_MAX_BYTES = 2 * 1024 * 1024  # request body limit; a line tour with its whole ground track stays well below
@@ -5104,7 +5223,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/cmd", "/api/activity", "/api/views", "/api/travellings", "/api/keyframes", "/api/backup", "/api/restore", "/api/select_game", "/api/forget_game"):
+        if u.path not in ("/api/cmd", "/api/activity", "/api/views", "/api/travellings", "/api/keyframes", "/api/backup", "/api/restore", "/api/select_game", "/api/forget_game", "/api/auto_buy"):
             self._send(404, b"not found", "text/plain")
             return
         # local only: never accept commands from another host, nor from another site open in the local browser
@@ -5133,6 +5252,10 @@ class Handler(BaseHTTPRequestHandler):
             if n < 0 or n > POST_MAX_BYTES:  # negative = read until the client hangs up, huge = all into memory
                 raise ValueError(f"request body must be 0..{POST_MAX_BYTES} bytes")
             body = json.loads(self.rfile.read(n) or b"{}")
+            if u.path == "/api/auto_buy":
+                res = set_auto_buy(body if isinstance(body, dict) else {})
+                self._send(200, json.dumps({"ok": True, **res}).encode("utf-8"), "application/json; charset=utf-8")
+                return
             if u.path in ("/api/views", "/api/travellings"):
                 res = (edit_views if u.path == "/api/views" else edit_travellings)(body if isinstance(body, dict) else {})
                 self._send(200, json.dumps({"ok": True, **res}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
@@ -5144,7 +5267,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not _live_state()["fresh"]:
                 raise ValueError("the game is not running: nothing to command")
-            res = write_command(str(body.get("cmd", "")), body.get("args") or {})
+            command_name = str(body.get("cmd", ""))
+            command_args = body.get("args") or {}
+            res = write_command(command_name, command_args)
+            if command_name == "vehicle_buy":
+                live = _live_state()
+                if live.get("fresh") and live.get("latest_gid") is not None:
+                    day = one("SELECT year,month,day FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (live["latest_gid"],))
+                    if day and all(day.get(k) is not None for k in ("year", "month", "day")):
+                        _auto_buy_mark_purchase(int(live["latest_gid"]), datetime.date(int(day["year"]), int(day["month"]), int(day["day"])).toordinal())
             console.say(f"command -> game: {body.get('cmd')} {json.dumps(body.get('args') or {})}", "info")
             self._send(200, json.dumps({"ok": True, **res}).encode(), "application/json; charset=utf-8")
         except (ValueError, TypeError, zipfile.BadZipFile) as e:
@@ -5173,6 +5304,7 @@ def main(argv=None) -> int:
     CMD_DISABLED = bool(args.no_cmd)
     CMD_DIR_FIXED = bool(args.cmd_dir or tf3paths.load_config().get("export_dir") or os.environ.get("TF3_EXPORT_DIR"))
     CMD_DIR = None if CMD_DISABLED else tf3paths.export_dir(args.cmd_dir)
+    _auto_buy_load()
     console.banner(f"TF3 Dashboard server {VERSION}", f"database: {DB_PATH}",
                    f"commands -> {'disabled' if CMD_DISABLED else CMD_DIR or '(game folder not found yet, will retry on first command)'}")
     for w in tf3paths.sync_warning(DB_PATH):
@@ -5187,6 +5319,10 @@ def main(argv=None) -> int:
         console.say(f"cannot listen on port {port}: {e}", "error")
         return 1
     console.say(f"open http://{args.host}:{port}/ in your browser (full screen on the second monitor: F11)", "ok")
+    global _AUTO_BUY_THREAD_STARTED
+    if not _AUTO_BUY_THREAD_STARTED:
+        threading.Thread(target=_auto_buy_worker, name="auto-vehicle-buy", daemon=True).start()
+        _AUTO_BUY_THREAD_STARTED = True
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
