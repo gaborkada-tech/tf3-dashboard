@@ -64,6 +64,9 @@ local function inspect(entity)
     local modules = params.modules
     local width, exact = nil, false
     pcall(function() width, exact = ops.stationWidthLimit(conEntity) end)
+    local slotMin, slotMax = nil, nil
+    pcall(function() slotMin, slotMax = ops.stationLimits(component) end)
+    local slotCount = type(component.slots) == "table" and #component.slots or 0
     local used = 0
     pcall(function() used = ops.stationUsedColumns(modules) end)
 
@@ -71,9 +74,9 @@ local function inspect(entity)
     local counts = { universal = 0, liquid = 0, bulk = 0, flatbed = 0, goods = 0 }
     local lines = {
         string.format(
-            "Intelligent Cargo Station: inspection BEGIN; entity=%s; construction=%s; modules=%d; decoded=%d; width=%s; widthExact=%s; usedColumns=%s; widenMax=99",
+            "Intelligent Cargo Station: inspection BEGIN; entity=%s; construction=%s; modules=%d; decoded=%d; width=%s; widthExact=%s; slotCount=%d; slotMin=%s; slotMax=%s; usedColumns=%s; widenMax=99",
             tostring(conEntity), tostring(component.fileName), info.total or 0, #cells,
-            tostring(width), tostring(exact), tostring(used)
+            tostring(width), tostring(exact), slotCount, tostring(slotMin), tostring(slotMax), tostring(used)
         )
     }
 
