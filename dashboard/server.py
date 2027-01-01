@@ -256,7 +256,7 @@ def _auto_buy_worker() -> None:
             if enabled and not CMD_DISABLED:
                 live = _live_state()
                 gid = live.get("latest_gid")
-                if live.get("fresh") and gid is not None:
+                if live.get("fresh") and (live.get("age_s") or 999) < 20 and gid is not None:
                     snap = one("""SELECT game_time_ms, year, month, day, speed, accept_commands
                                   FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1""", (gid,))
                     if snap and all(snap.get(k) is not None for k in ("year", "month", "day")):
