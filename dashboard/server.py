@@ -273,7 +273,6 @@ def _auto_buy_worker() -> None:
                                            "line_id": line_id, "line_name": line.get("line_name")}
                         with _AUTO_BUY_LOCK:
                             if not _AUTO_BUY_STATE["enabled"]:
-                                time.sleep(5)
                                 continue
                             pending = _AUTO_BUY_STATE["pending"]
                             # Remove vanished requests; if the game date moved backwards after loading an older save,
@@ -296,6 +295,11 @@ def _auto_buy_worker() -> None:
                                     if day_number - first_day >= 2:
                                         ready.append((first_day, item["line_id"], item["vehicle_type"], key))
                                 last_day = int(_AUTO_BUY_STATE["last_buy_day"].get(str(gid), -1))
+                                if day_number < last_day:
+                                    # Loading an older save moves the calendar backwards; don't inherit
+                                    # the daily limit from the future timeline.
+                                    last_day = day_number - 1
+                                    _AUTO_BUY_STATE["last_buy_day"][str(gid)] = last_day
                                 if ready and day_number > last_day:
                                     ready.sort()
                                     _, line_id, vehicle_type, key = ready[0]
