@@ -309,7 +309,7 @@ local function buildDemand(catchables)
     return counts, unknown, portStats
 end
 
-local function convert(entity)
+local function convert(entity, afterWiden)
     if ops == nil or layout == nil then
         emit("Intelligent Cargo Station: specialization unavailable; ASE modules could not be loaded.")
         return
@@ -449,19 +449,53 @@ local function convert(entity)
         emit("Intelligent Cargo Station: width planning unavailable; reason=" .. tostring(currentWidth))
         return
     end
-    local widenPlan = nil
-    if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
-        local widenOk, result = pcall(ops.planWiden, conEntity, TARGET_WIDTH, { rawEntity = entity })
-        if not widenOk or type(result) ~= "table" or result.ok ~= true then
-            local reason = widenOk and type(result) == "table" and result.reason or tostring(result)
-            emit("Intelligent Cargo Station: width planning FAILED; currentWidth=" ..
-                tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) .. "; reason=" .. tostring(reason))
-            widenPlan = false
-        else
-            widenPlan = result
-        end
+    if afterWiden == true and (currentWidth ~= TARGET_WIDTH or widthExact ~= true) then
+        emit("Intelligent Cargo Station: specialization aborted; width verification failed after widening; width=" ..
+            tostring(currentWidth) .. "; exact=" .. tostring(widthExact))
+        return
     end
-    local widthReady = (currentWidth == TARGET_WIDTH and widthExact == true) or type(widenPlan) == "table"
+
+    -- Apply the width change as a separate first rebuild. Only after the engine
+    -- has replaced the construction do we resolve it again and plan platform work
+    -- against the new construction's actual slots.
+    if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
+        local widenOk, widenPlan = pcall(ops.planWiden, conEntity, TARGET_WIDTH, { rawEntity = entity })
+        if not widenOk or type(widenPlan) ~= "table" or widenPlan.ok ~= true then
+            local reason = widenOk and type(widenPlan) == "table" and widenPlan.reason or tostring(widenPlan)
+            emit("Intelligent Cargo Station: widening FAILED during planning; currentWidth=" ..
+                tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) .. "; reason=" .. tostring(reason))
+            return
+        end
+        emit("Intelligent Cargo Station: widening APPLY BEGIN; currentWidth=" .. tostring(currentWidth) ..
+            "; targetWidth=" .. tostring(TARGET_WIDTH) ..
+            "; targetConstruction=" .. tostring(widenPlan.report and widenPlan.report.res))
+        local applyOk, applyResult = pcall(ops.apply, widenPlan, function(success, rolledBack)
+            if success ~= true or rolledBack == true then
+                emit("Intelligent Cargo Station: widening APPLY FAILED; commandSuccess=" ..
+                    tostring(success) .. "; rolledBack=" .. tostring(rolledBack))
+                return
+            end
+            local refreshedEntity = resolve(entity) or conEntity
+            local verifiedWidth, verifiedExact = ops.stationWidthLimit(refreshedEntity)
+            if verifiedWidth ~= TARGET_WIDTH or verifiedExact ~= true then
+                emit("Intelligent Cargo Station: widening VERIFY FAILED; width=" ..
+                    tostring(verifiedWidth) .. "; exact=" .. tostring(verifiedExact))
+                return
+            end
+            emit("Intelligent Cargo Station: widening RESULT VERIFIED; width=" ..
+                tostring(verifiedWidth) .. "; widthExact=" .. tostring(verifiedExact) ..
+                "; continuing with fresh station geometry=true")
+            convert(entity, true)
+        end)
+        if not applyOk or applyResult == false then
+            emit("Intelligent Cargo Station: widening APPLY DISPATCH FAILED; applyOk=" ..
+                tostring(applyOk) .. "; result=" .. tostring(applyResult))
+        end
+        return
+    end
+
+    local widenPlan = nil
+    local widthReady = true
     -- ASE's width formula is hi + 9; width 99 therefore permits i <= 90.
     local expansionHardIMax = TARGET_WIDTH - 9
     emit("Intelligent Cargo Station: width target resolved before expansion; currentWidth=" ..
