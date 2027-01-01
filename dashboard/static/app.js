@@ -111,6 +111,32 @@
     } finally { checkbox.disabled = false; }
   });
   loadAutoBuySetting();
+  const autoSellToggle = $("#set-auto-sell");
+  async function loadAutoSellSetting() {
+    try {
+      const r = await fetch("/api/auto_sell");
+      const j = await r.json();
+      if (r.ok && autoSellToggle) autoSellToggle.checked = j.enabled === true;
+    } catch (e) { console.warn("Could not load automatic sale setting:", e); }
+  }
+  autoSellToggle.addEventListener("change", async e => {
+    const checkbox = e.target;
+    checkbox.disabled = true;
+    try {
+      const r = await fetch("/api/auto_sell", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: checkbox.checked })
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || r.status);
+      checkbox.checked = j.enabled === true;
+    } catch (err) {
+      checkbox.checked = !checkbox.checked;
+      console.error("Could not update automatic sale setting:", err);
+      alert("Automatic sale setting could not be saved: " + err.message);
+    } finally { checkbox.disabled = false; }
+  });
+  loadAutoSellSetting();
   $("#set-keys").addEventListener("change", e => { settings.keys = e.target.checked; applySettings(); });
   $("#set-clock").addEventListener("change", e => { settings.clock = e.target.checked; applySettings(); refresh(true); });
   $("#set-smooth").addEventListener("change", e => { settings.smooth = e.target.checked; applySettings(); });
