@@ -2575,6 +2575,9 @@ def api_supply_chain(q: dict) -> dict:
         "port_sources": [],
     }
     supply_chain_diagnostics["port_debug"] = port_debug
+    # This index is also used by the later passenger/cargo route analysis,
+    # even when the current game has no active ship lines.
+    raw_stops_by_line: dict[int, list[dict]] = {}
     if ship_line_ids:
         placeholders = ",".join("?" for _ in ship_line_ids)
         ship_cargo_rows = rows(f"""SELECT lc.line_id, lc.cargo_id
@@ -2658,7 +2661,6 @@ def api_supply_chain(q: dict) -> dict:
                 continue
             producers_by_name.setdefault(normalize_stop_name(producer.get("name")), []).append(producer)
 
-        raw_stops_by_line: dict[int, list[dict]] = {}
         for raw_stop in raw_ship_stops:
             raw_stops_by_line.setdefault(int(raw_stop["line_id"]), []).append(raw_stop)
 
