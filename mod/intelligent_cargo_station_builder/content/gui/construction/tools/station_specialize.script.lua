@@ -611,7 +611,11 @@ local function convert(entity)
     -- Combine ASE widening and platform specialization into one construction rebuild.
     -- This preserves ASE's width/length parameters instead of rebuilding back to the
     -- original narrow construction with only the changed modules.
-    local currentWidth, widthExact = ops.stationWidthLimit(conEntity)
+    local widthReadOk, currentWidth, widthExact = pcall(ops.stationWidthLimit, conEntity)
+    if not widthReadOk then
+        emit("Intelligent Cargo Station: specialization aborted; current station width could not be read: " .. tostring(currentWidth))
+        return
+    end
     local widenPlan = nil
     local newParams, rollbackParams, targetConstruction = nil, nil, nil
     if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
@@ -697,7 +701,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             if resolve(entity) == nil then return nil end
             return { param = {
                 recipe = constructionReactUtil.SimpleTooltipRecipe,
-                param = { message = { message = "Specialize universal cargo platforms from station catchment demand and log a dry-run plan for any missing platforms and adjacent tracks. Expansion is not built yet. Existing specialized platforms and surplus universal platforms remain unchanged." } },
+                param = { message = { message = "Widen the station to 99 when needed and specialize universal cargo platforms from catchment demand. Log a dry-run plan for any missing platforms and adjacent tracks; expansion is not built yet. Existing specialized platforms and surplus universal platforms remain unchanged." } },
             } }
         end,
         onSelect = function(_params, entity)
