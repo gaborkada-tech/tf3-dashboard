@@ -18,6 +18,7 @@ local CARGO_BASE = 6400000
 local CLASS_ORDER = { "liquid", "bulk", "flatbed", "goods" }
 local CLASS_SUFFIX = { liquid = "_liquid", bulk = "_bulk", flatbed = "_flatbed", goods = "_goods" }
 local PLATFORM_SEGMENTS = { -3, -2, -1, 0, 1, 2, 3, 4 }
+local TARGET_WIDTH = 99
 
 local function emit(message)
     if ops ~= nil and type(ops.logAlways) == "function" then
