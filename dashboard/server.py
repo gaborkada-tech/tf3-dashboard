@@ -51,7 +51,7 @@ _cmd_dir_checked = [0.0]
 CMD_DISABLED = False
 _cmd_lock = threading.Lock()
 _AUTO_BUY_LOCK = threading.RLock()
-_AUTO_BUY_STATE: dict = {"enabled": False, "pending": {}, "last_buy_day": {}}
+_AUTO_BUY_STATE: dict = {"enabled": False, "pending": {}, "enabled_sell": False, "pending_sell": {}, "last_buy_day": {}}
 _AUTO_BUY_THREAD_STARTED = False
 # Requests are answered only when the Host header names this server. Without this check a page whose domain is made
 # to resolve to 127.0.0.1 (DNS rebinding) could read the whole API and post to it from the player's own browser.
@@ -217,6 +217,8 @@ def _auto_buy_load() -> None:
             _AUTO_BUY_STATE = {
                 "enabled": value.get("enabled") is True,
                 "pending": value.get("pending") if isinstance(value.get("pending"), dict) else {},
+                "enabled_sell": value.get("enabled_sell") is True,
+                "pending_sell": value.get("pending_sell") if isinstance(value.get("pending_sell"), dict) else {},
                 "last_buy_day": value.get("last_buy_day") if isinstance(value.get("last_buy_day"), dict) else {},
             }
     except (OSError, ValueError):
@@ -227,6 +229,13 @@ def api_auto_buy(q: dict) -> dict:
     with _AUTO_BUY_LOCK:
         return {"enabled": _AUTO_BUY_STATE["enabled"],
                 "pending": len(_AUTO_BUY_STATE["pending"]),
+                "days_required": 2, "daily_limit": 1}
+
+
+def api_auto_sell(q: dict) -> dict:
+    with _AUTO_BUY_LOCK:
+        return {"enabled": _AUTO_BUY_STATE["enabled_sell"],
+                "pending": len(_AUTO_BUY_STATE["pending_sell"]),
                 "days_required": 2, "daily_limit": 1}
 
 
@@ -242,6 +251,18 @@ def set_auto_buy(body: dict) -> dict:
         return api_auto_buy({})
 
 
+def set_auto_sell(body: dict) -> dict:
+    if not isinstance(body.get("enabled"), bool):
+        raise ValueError("enabled must be true or false")
+    with _AUTO_BUY_LOCK:
+        _AUTO_BUY_STATE["enabled_sell"] = body["enabled"]
+        # Disabling cancels accumulated sell waiting time; re-enabling starts a fresh two-day period.
+        if not body["enabled"]:
+            _AUTO_BUY_STATE["pending_sell"] = {}
+        _auto_buy_save_locked()
+        return api_auto_sell({})
+
+
 def _auto_buy_mark_purchase(gid: int, day_number: int) -> None:
     with _AUTO_BUY_LOCK:
         _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
@@ -252,8 +273,9 @@ def _auto_buy_worker() -> None:
     while True:
         try:
             with _AUTO_BUY_LOCK:
-                enabled = _AUTO_BUY_STATE["enabled"]
-            if enabled and not CMD_DISABLED:
+                buy_enabled = _AUTO_BUY_STATE["enabled"]
+                sell_enabled = _AUTO_BUY_STATE["enabled_sell"]
+            if (buy_enabled or sell_enabled) and not CMD_DISABLED:
                 live = _live_state()
                 gid = live.get("latest_gid")
                 if live.get("fresh") and live.get("age_s") is not None and float(live["age_s"]) < 20 and gid is not None:
@@ -262,57 +284,83 @@ def _auto_buy_worker() -> None:
                     if snap and all(snap.get(k) is not None for k in ("year", "month", "day")):
                         day_number = datetime.date(int(snap["year"]), int(snap["month"]), int(snap["day"])).toordinal()
                         needs = api_vehicle_needs({})
-                        active = {}
+                        active_buy, active_sell = {}, {}
                         for line in needs.get("lines", []):
                             kind = line.get("vehicle_type")
-                            if kind not in ("BUS", "TRAM") or int(line.get("buy_count") or 0) <= 0:
+                            if kind not in ("BUS", "TRAM"):
                                 continue
                             line_id = int(line["line_id"])
-                            key = f"{gid}:{kind}:{line_id}"
-                            active[key] = {"game_id": int(gid), "vehicle_type": kind,
-                                           "line_id": line_id, "line_name": line.get("line_name")}
+                            base = {"game_id": int(gid), "vehicle_type": kind,
+                                    "line_id": line_id, "line_name": line.get("line_name")}
+                            if int(line.get("buy_count") or 0) > 0:
+                                key = f"{gid}:{kind}:{line_id}"
+                                active_buy[key] = base
+                            # Sell only when the dashboard's final recommendation is sell.
+                            # A buy_sell recommendation prioritizes adding capacity, not removing a vehicle.
+                            sell_ids = line.get("sell_vehicle_ids") or []
+                            if line.get("recommendation") == "sell" and sell_ids:
+                                key = f"{gid}:{kind}:{line_id}"
+                                active_sell[key] = {**base, "vehicle_id": int(sell_ids[0])}
                         with _AUTO_BUY_LOCK:
-                            if not _AUTO_BUY_STATE["enabled"]:
-                                continue
-                            pending = _AUTO_BUY_STATE["pending"]
-                            # Remove vanished requests; if the game date moved backwards after loading an older save,
-                            # restart that request's two-day clock.
-                            for key in list(pending):
-                                if key.startswith(f"{gid}:") and key not in active:
-                                    del pending[key]
-                            for key, item in active.items():
-                                old = pending.get(key)
-                                if not isinstance(old, dict) or day_number < int(old.get("first_day", day_number)):
-                                    pending[key] = {**item, "first_day": day_number}
-                                else:
-                                    pending[key].update(item)
+                            buy_enabled = _AUTO_BUY_STATE["enabled"]
+                            sell_enabled = _AUTO_BUY_STATE["enabled_sell"]
+                            buy_pending = _AUTO_BUY_STATE["pending"]
+                            sell_pending = _AUTO_BUY_STATE["pending_sell"]
+                            if not buy_enabled:
+                                buy_pending.clear()
+                            if not sell_enabled:
+                                sell_pending.clear()
+                            # Drop vanished requests. A changed vehicle target restarts the sell timer.
+                            for pending, active in ((buy_pending, active_buy), (sell_pending, active_sell)):
+                                for key in list(pending):
+                                    if key.startswith(f"{gid}:") and key not in active:
+                                        del pending[key]
+                                for key, item in active.items():
+                                    old = pending.get(key)
+                                    target_changed = (old and "vehicle_id" in item
+                                                      and old.get("vehicle_id") != item.get("vehicle_id"))
+                                    if not isinstance(old, dict) or day_number < int(old.get("first_day", day_number)) or target_changed:
+                                        pending[key] = {**item, "first_day": day_number}
+                                    else:
+                                        pending[key].update(item)
                             ready = []
                             if float(snap.get("speed") or 0) > 0 and snap.get("accept_commands") == 1:
-                                for key, item in pending.items():
-                                    if not key.startswith(f"{gid}:"):
+                                for action, pending in (("buy", buy_pending), ("sell", sell_pending)):
+                                    enabled = buy_enabled if action == "buy" else sell_enabled
+                                    if not enabled:
                                         continue
-                                    first_day = int(item.get("first_day", day_number))
-                                    if day_number - first_day >= 2:
-                                        ready.append((first_day, item["line_id"], item["vehicle_type"], key))
+                                    for key, item in pending.items():
+                                        if not key.startswith(f"{gid}:"):
+                                            continue
+                                        first_day = int(item.get("first_day", day_number))
+                                        if day_number - first_day >= 2:
+                                            ready.append((first_day, item["line_id"], item["vehicle_type"], action, key, item))
                                 last_day = int(_AUTO_BUY_STATE["last_buy_day"].get(str(gid), -1))
                                 if day_number < last_day:
                                     # Loading an older save moves the calendar backwards; don't inherit
-                                    # the daily limit from the future timeline.
+                                    # the daily action limit from the future timeline.
                                     last_day = day_number - 1
                                     _AUTO_BUY_STATE["last_buy_day"][str(gid)] = last_day
                                 if ready and day_number > last_day:
-                                    ready.sort()
-                                    _, line_id, vehicle_type, key = ready[0]
+                                    ready.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+                                    _, line_id, vehicle_type, action, key, item = ready[0]
                                     try:
-                                        write_command("vehicle_buy", {"line": int(line_id)})
+                                        if action == "buy":
+                                            write_command("vehicle_buy", {"line": int(line_id)})
+                                            console.say(f"automatic vehicle purchase sent: {vehicle_type} line #{line_id}", "ok")
+                                        else:
+                                            write_command("vehicle_sell", {"vehicle": int(item["vehicle_id"])})
+                                            console.say(f"automatic vehicle sale sent: {vehicle_type} vehicle #{item['vehicle_id']} (line #{line_id})", "ok")
                                         _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
-                                        pending[key]["last_purchase_day"] = day_number
-                                        console.say(f"automatic vehicle purchase sent: {vehicle_type} line #{line_id}", "ok")
+                                        if action == "buy":
+                                            buy_pending[key]["last_purchase_day"] = day_number
+                                        else:
+                                            sell_pending.pop(key, None)
                                     except (ValueError, OSError) as exc:
-                                        console.say(f"automatic vehicle purchase failed: {exc}", "warn")
+                                        console.say(f"automatic vehicle {action} failed: {exc}", "warn")
                             _auto_buy_save_locked()
         except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
-            console.say(f"automatic vehicle purchase check failed: {exc}", "warn")
+            console.say(f"automatic vehicle action check failed: {exc}", "warn")
         time.sleep(10)
 
 
@@ -5092,7 +5140,7 @@ ROUTES = {
     "/api/town_history": api_town_history, "/api/industries": api_industries, "/api/supply_chain": api_supply_chain, "/api/industry_history": api_industry_history, "/api/stations": api_stations,
     "/api/station_history": api_station_history, "/api/depots": api_depots, "/api/map": api_map, "/api/map_cargo": api_map_cargo, "/api/geo": api_geo, "/api/heightmap": api_heightmap, "/api/line_paths": api_line_paths, "/api/distance": api_distance, "/api/travellings": api_travellings, "/api/diag": api_diag, "/api/views": api_views,
     "/api/games": api_games, "/api/music": api_music, "/api/models": api_models, "/api/line_finance": api_line_finance,
-    "/api/auto_buy": api_auto_buy,
+    "/api/auto_buy": api_auto_buy, "/api/auto_sell": api_auto_sell,
 }
 
 POST_MAX_BYTES = 2 * 1024 * 1024  # request body limit; a line tour with its whole ground track stays well below
@@ -5227,7 +5275,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/cmd", "/api/activity", "/api/views", "/api/travellings", "/api/keyframes", "/api/backup", "/api/restore", "/api/select_game", "/api/forget_game", "/api/auto_buy"):
+        if u.path not in ("/api/cmd", "/api/activity", "/api/views", "/api/travellings", "/api/keyframes", "/api/backup", "/api/restore", "/api/select_game", "/api/forget_game", "/api/auto_buy", "/api/auto_sell"):
             self._send(404, b"not found", "text/plain")
             return
         # local only: never accept commands from another host, nor from another site open in the local browser
@@ -5256,8 +5304,9 @@ class Handler(BaseHTTPRequestHandler):
             if n < 0 or n > POST_MAX_BYTES:  # negative = read until the client hangs up, huge = all into memory
                 raise ValueError(f"request body must be 0..{POST_MAX_BYTES} bytes")
             body = json.loads(self.rfile.read(n) or b"{}")
-            if u.path == "/api/auto_buy":
-                res = set_auto_buy(body if isinstance(body, dict) else {})
+            if u.path in ("/api/auto_buy", "/api/auto_sell"):
+                fn = set_auto_buy if u.path == "/api/auto_buy" else set_auto_sell
+                res = fn(body if isinstance(body, dict) else {})
                 self._send(200, json.dumps({"ok": True, **res}).encode("utf-8"), "application/json; charset=utf-8")
                 return
             if u.path in ("/api/views", "/api/travellings"):
@@ -5274,7 +5323,7 @@ class Handler(BaseHTTPRequestHandler):
             command_name = str(body.get("cmd", ""))
             command_args = body.get("args") or {}
             res = write_command(command_name, command_args)
-            if command_name == "vehicle_buy":
+            if command_name in ("vehicle_buy", "vehicle_sell"):
                 live = _live_state()
                 if live.get("fresh") and live.get("latest_gid") is not None:
                     day = one("SELECT year,month,day FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (live["latest_gid"],))
