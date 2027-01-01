@@ -1,3 +1,6 @@
+## Companion 0.20.3 – 1 January 2027
+- Added optional automatic bus and tram sales after a continuous two-game-day recommendation. Sales and purchases share a one-vehicle-action-per-game-day limit and require a running, unpaused game.
+
 # Changelog
 
 Mod revision and companion version are released together (see README, Install). Public notes on mod.io carry the latest entry only.
