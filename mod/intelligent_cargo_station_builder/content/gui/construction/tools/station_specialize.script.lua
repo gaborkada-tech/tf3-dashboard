@@ -104,6 +104,43 @@ local function signature(modules)
     return table.concat(out, ";")
 end
 
+-- The modular station updateFn expects every params.modules entry to expose
+-- resource metadata (k.metadata.track/platform/cargo_platform). Rebuilding
+-- entries through ASE's layout helpers can copy name/variant but lose metadata
+-- when the source entry exposes it through a proxy/metatable. Re-resolve it
+-- from the final module resource name before creating the construction proposal.
+local function attachModuleMetadata(modules)
+    local count, missing = 0, {}
+    for id, entry in pairs(modules or {}) do
+        local name = layout.entryName(entry)
+        if type(name) ~= "string" or name == "" then
+            missing[#missing + 1] = tostring(id) .. ":missing_name"
+        else
+            local okFind, moduleId = pcall(api.res.moduleRep.find, name)
+            local desc = nil
+            if okFind and moduleId ~= nil then
+                local okGet, value = pcall(api.res.moduleRep.get, moduleId)
+                if okGet then desc = value end
+            end
+            local metadata = desc and desc.metadata or nil
+            if type(metadata) ~= "table" then
+                missing[#missing + 1] = tostring(id) .. ":" .. name
+            else
+                if type(entry) ~= "table" then
+                    entry = { name = name, variant = 0 }
+                    modules[id] = entry
+                end
+                entry.metadata = metadata
+                count = count + 1
+            end
+        end
+    end
+    if #missing > 0 then
+        return false, count, missing
+    end
+    return true, count, missing
+end
+
 local function lineFreightCargoIds(lineEntity)
     local ok, usages = pcall(api.engine.util.line.getLineCapacityUsages, lineEntity, false)
     if not ok or type(usages) ~= "table" then return {} end
@@ -795,6 +832,14 @@ local function convert(entity, afterWiden)
             return
         end
     end
+    local metadataOk, metadataCount, metadataMissing = attachModuleMetadata(newModules)
+    if not metadataOk then
+        emit("Intelligent Cargo Station: specialization aborted; module metadata resolution failed; resolved=" ..
+            tostring(metadataCount) .. "; missing=[" .. table.concat(metadataMissing, ",") .. "]")
+        return
+    end
+    emit("Intelligent Cargo Station: module metadata prepared; entries=" .. tostring(metadataCount))
+
     newParams.modules = newModules
     rollbackParams.modules = modules
 
