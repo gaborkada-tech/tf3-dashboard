@@ -965,7 +965,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
 
 local M = {}
 M.getDefinition_specialize = function(constructionDefinition, _repository, _params)
-    local icon = "advanced_station_editor::/gui/construction/tools/tool_copy_en.tga"
+    local icon = "advanced_station_editor::/gui/construction/tools/tool_module_en.tga"
     return {
         resName = constructionDefinition,
         icon = { icon = icon, lockedIcon = icon },
