@@ -359,25 +359,53 @@ local function convert(entity)
     end
 
     local universal = {}
+    local existingSpecialized = { liquid = 0, bulk = 0, flatbed = 0, goods = 0 }
     for _, platform in pairs(platforms) do
         local complete = true
         for _, j in ipairs(PLATFORM_SEGMENTS) do if platform.slots[j] == nil then complete = false end end
         local name = tostring(platform.resource or "")
         platform.universal = platform.valid and complete and string.match(name, "platform_cargo_era_[^/]+%.module$") ~= nil
-        if platform.universal then universal[#universal + 1] = platform end
+        if platform.universal then
+            universal[#universal + 1] = platform
+        elseif platform.valid and complete then
+            for _, className in ipairs(CLASS_ORDER) do
+                if string.match(name, CLASS_SUFFIX[className] .. "%.module$") then
+                    existingSpecialized[className] = existingSpecialized[className] + 1
+                    platform.className = className
+                    break
+                end
+            end
+        end
     end
     table.sort(universal, function(a, b) return a.i < b.i end)
+
+    -- Existing specialized platforms already satisfy demand; only the remainder
+    -- is assigned to universal platforms and then considered for expansion.
+    local remainingRows, remainingBeforeUniversal = {}, {}
+    for _, className in ipairs(CLASS_ORDER) do
+        local remaining = math.max(0, demand[className] - existingSpecialized[className])
+        remainingBeforeUniversal[className] = remaining
+        if remaining > 0 then remainingRows[#remainingRows + 1] = { name = className, count = remaining } end
+    end
+    table.sort(remainingRows, function(a, b)
+        local oddA, oddB = a.count % 2 == 1, b.count % 2 == 1
+        if oddA ~= oddB then return oddA end
+        if a.count ~= b.count then return a.count < b.count end
+        local rank = { liquid = 1, bulk = 2, flatbed = 3, goods = 4 }
+        return rank[a.name] < rank[b.name]
+    end)
 
     local newModules = {}
     for id, entry in pairs(modules) do newModules[id] = entry end
     local conversions, planRows = 0, {}
-    local assignments = math.min(#universal, #ordered > 0 and (function()
-        local n = 0; for _, row in ipairs(ordered) do n = n + row.count end; return n
-    end)() or 0)
+    local universalAssigned = { liquid = 0, bulk = 0, flatbed = 0, goods = 0 }
+    local remainingTotal = 0
+    for _, row in ipairs(remainingRows) do remainingTotal = remainingTotal + row.count end
+    local assignments = math.min(#universal, remainingTotal)
     local demandIndex, demandUsed = 1, 0
     for p = 1, assignments do
         local platform = universal[p]
-        local demandRow = ordered[demandIndex]
+        local demandRow = remainingRows[demandIndex]
         if demandRow == nil then break end
         local targetResource = string.gsub(platform.resource, "%.module$", CLASS_SUFFIX[demandRow.name] .. ".module")
         for _, j in ipairs(PLATFORM_SEGMENTS) do
@@ -392,13 +420,13 @@ local function convert(entity)
             newModules[id] = newEntry
         end
         conversions = conversions + 1
+        universalAssigned[demandRow.name] = universalAssigned[demandRow.name] + 1
         planRows[#planRows + 1] = tostring(platform.i) .. "=>" .. demandRow.name
         demandUsed = demandUsed + 1
         if demandUsed >= demandRow.count then demandIndex = demandIndex + 1; demandUsed = 0 end
     end
 
-    local demandTotal = 0
-    for _, row in ipairs(ordered) do demandTotal = demandTotal + row.count end
+    local demandTotal = demand.liquid + demand.bulk + demand.flatbed + demand.goods
     local demandText = string.format("liquid=%d;bulk=%d;flatbed=%d;goods=%d", demand.liquid, demand.bulk, demand.flatbed, demand.goods)
     emit("Intelligent Cargo Station: port demand; lines=" .. tostring(portStats.lines) ..
         "; waterLines=" .. tostring(portStats.waterLines) ..
@@ -412,6 +440,118 @@ local function convert(entity)
         tostring(#universal) .. "; requiredPlatforms=" .. tostring(demandTotal) .. "; conversions=" ..
         tostring(conversions) .. "; assignments=[" .. table.concat(planRows, ",") .. "]; surplusUniversalRemainUnchanged=true")
     if #unknown > 0 then emit("Intelligent Cargo Station: specialization ignored cargo without explicit platform class; " .. table.concat(unknown, ",")) end
+    -- Dry-run expansion planner: append any remaining required cargo platforms.
+    -- This only mutates an in-memory copy. No proposal/command is created here.
+    local missing = {}
+    for _, className in ipairs(CLASS_ORDER) do
+        local n = math.max(0, demand[className] - existingSpecialized[className] - universalAssigned[className])
+        if n > 0 then missing[#missing + 1] = { name = className, count = n } end
+    end
+
+    local function planExpansion(sourceModules)
+        local projected = {}
+        for id, entry in pairs(sourceModules) do projected[id] = entry end
+        local cargoTemplate, trackTemplate, trackI
+        for id, entry in pairs(projected) do
+            local decoded = layout.decode(id)
+            local resource = layout.entryName(entry)
+            if decoded and decoded.kind == "platform_cargo" and type(resource) == "string" then
+                cargoTemplate = cargoTemplate or resource
+            elseif decoded and decoded.kind == "track" and type(resource) == "string" then
+                trackTemplate = trackTemplate or resource
+            end
+        end
+        if cargoTemplate == nil then return nil, "no_existing_cargo_asset_template" end
+        if trackTemplate == nil then return nil, "no_existing_track_asset_template" end
+        local trackAsset = ops.retargetTrack(con, trackTemplate)
+        local lo, slotHi = ops.stationLimits(con)
+        local curLo, curHi = layout.occupiedRange(projected)
+        local _, info = layout.read(projected)
+        if slotHi == nil or curHi == nil or info.jMin == nil or info.jMax == nil then
+            return nil, "station_slot_or_j_range_unavailable"
+        end
+        local buildingCols = ops.buildingColumns(con, projected)
+        local addedCargo, addedTrack, pairRows = 0, 0, {}
+        for _, row in ipairs(missing) do
+            for _ = 1, row.count do
+                local anchor = select(2, layout.occupiedRange(projected))
+                local cargoModules, cargoReport = layout.planInsert(projected, anchor, {
+                    kind = "platform_cargo",
+                    asset = string.gsub(cargoTemplate, "%.module$", CLASS_SUFFIX[row.name] .. ".module"),
+                    side = "right",
+                    jFrom = PLATFORM_SEGMENTS[1],
+                    jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
+                    slotIMin = lo, slotIMax = slotHi,
+                    curMin = curLo, curMax = curHi,
+                    buildingCols = buildingCols,
+                })
+                if not cargoReport or not cargoReport.ok then
+                    return nil, "cargo_insert_failed:" .. tostring(cargoReport and cargoReport.reason)
+                end
+                if (cargoReport.droppedBuildings or 0) > 0 then return nil, "cargo_insert_would_drop_buildings" end
+                local cargoI
+                for _, id in ipairs(cargoReport.added or {}) do
+                    local d = layout.decode(id)
+                    if d and d.kind == "platform_cargo" then cargoI = cargoI and math.min(cargoI, d.i) or d.i end
+                end
+                if cargoI == nil then return nil, "cargo_insert_added_no_platform_slots" end
+                projected = cargoModules
+                addedCargo = addedCargo + 1
+                local trackModules, trackReport = layout.planInsert(projected, cargoI, {
+                    kind = "track",
+                    asset = trackAsset,
+                    side = "right",
+                    jFrom = PLATFORM_SEGMENTS[1],
+                    jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
+                    slotIMin = lo, slotIMax = slotHi,
+                    curMin = select(1, layout.occupiedRange(projected)),
+                    curMax = select(2, layout.occupiedRange(projected)),
+                    buildingCols = buildingCols,
+                })
+                if not trackReport or not trackReport.ok then
+                    return nil, "track_insert_failed:" .. tostring(trackReport and trackReport.reason)
+                end
+                if (trackReport.droppedBuildings or 0) > 0 then return nil, "track_insert_would_drop_buildings" end
+                local newTrackI
+                for _, id in ipairs(trackReport.added or {}) do
+                    local d = layout.decode(id)
+                    if d and d.kind == "track" then newTrackI = d.i end
+                end
+                if newTrackI == nil then return nil, "track_insert_added_no_track_slots" end
+                projected = trackModules
+                addedTrack = addedTrack + 1
+                local overlap = layout.findOverlap(projected)
+                if overlap and #overlap > 0 then return nil, "overlap:" .. table.concat(overlap, "|") end
+                local lone = layout.findLoneTrack(projected, newTrackI)
+                if lone ~= nil then return nil, "lone_track:" .. lone end
+                local _, projectedHi = layout.occupiedRange(projected)
+                if projectedHi > slotHi then
+                    return nil, "station_slot_limit_exceeded:occupiedHi=" .. tostring(projectedHi) .. ";slotHi=" .. tostring(slotHi)
+                end
+                pairRows[#pairRows + 1] = row.name .. "@cargoI=" .. tostring(cargoI) .. ";trackI=" .. tostring(newTrackI)
+                curLo, curHi = layout.occupiedRange(projected)
+            end
+        end
+        return { modules = projected, cargo = addedCargo, tracks = addedTrack, rows = pairRows }
+    end
+
+    local expansion, expansionError
+    if #missing > 0 then expansion, expansionError = planExpansion(newModules) end
+    local missingText = {}
+    for _, row in ipairs(missing) do missingText[#missingText + 1] = row.name .. "=" .. tostring(row.count) end
+    if #missing == 0 then
+        emit("Intelligent Cargo Station: expansion DRY-RUN; no additional platforms required.")
+    elseif expansion == nil then
+        emit("Intelligent Cargo Station: expansion DRY-RUN FAILED; missing={" .. table.concat(missingText, ";") ..
+            "}; reason=" .. tostring(expansionError) .. "; stationUnchanged=true")
+    else
+        emit("Intelligent Cargo Station: expansion DRY-RUN READY; missing={" .. table.concat(missingText, ";") ..
+            "}; newCargoPlatforms=" .. tostring(expansion.cargo) ..
+            "; newTrackColumns=" .. tostring(expansion.tracks) ..
+            "; pairs=[" .. table.concat(expansion.rows, ",") ..
+            "]; everyNewPlatformHasAdjacentTrack=true; stationUnchanged=true")
+    end
+
     if conversions == 0 then
         emit("Intelligent Cargo Station: specialization SKIPPED; no universal platform can be assigned.")
         return
