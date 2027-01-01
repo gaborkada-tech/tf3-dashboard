@@ -635,7 +635,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             if resolve(entity) == nil then return nil end
             return { param = {
                 recipe = constructionReactUtil.SimpleTooltipRecipe,
-                param = { message = { message = "Specialize universal cargo platforms from station catchment demand. Existing specialized platforms and surplus universal platforms remain unchanged." } },
+                param = { message = { message = "Specialize universal cargo platforms from station catchment demand and log a dry-run plan for any missing platforms and adjacent tracks. Expansion is not built yet. Existing specialized platforms and surplus universal platforms remain unchanged." } },
             } }
         end,
         onSelect = function(_params, entity)
@@ -653,7 +653,7 @@ M.getDefinition_specialize = function(constructionDefinition, _repository, _para
         icon = { icon = icon, lockedIcon = icon },
         previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
         name = "Specialize cargo platforms",
-        description = "Convert universal cargo platforms according to catchment demand; keep specialized and surplus universal platforms unchanged.",
+        description = "Convert universal cargo platforms according to catchment demand and log a dry-run plan for missing cargo platforms and adjacent tracks; expansion is not built yet.",
         action = "ACTION_CUSTOM",
         availability = { yearFrom = 0, yearTo = 0 },
         params = {},
