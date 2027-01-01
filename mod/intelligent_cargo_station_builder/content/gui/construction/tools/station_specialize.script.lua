@@ -570,58 +570,74 @@ local function convert(entity, afterWiden)
                 if cargoI == nil then return nil, "cargo_insert_added_no_platform_slots" end
                 projected = cargoModules
                 addedCargo = addedCargo + 1
-                -- Inserting the two-column cargo platform may already shift an
-                -- existing track column into the immediately adjacent position.
-                -- Reuse it instead of inserting a duplicate column at the boundary.
-                local newTrackI = cargoI + 2
-                local adjacentTrackComplete = true
-                for _, j in ipairs(PLATFORM_SEGMENTS) do
-                    if not layout.trackAt(projected, newTrackI, j) then
-                        adjacentTrackComplete = false
-                        break
-                    end
-                end
-                if not adjacentTrackComplete then
-                    local trackModules, trackReport = layout.planInsert(projected, cargoI, {
-                        kind = "track",
-                        asset = trackAsset,
-                        side = "right",
-                        jFrom = PLATFORM_SEGMENTS[1],
-                        jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
-                        slotIMin = lo, slotIMax = expansionHardIMax,
-                        hardIMax = expansionHardIMax,
-                        curMin = select(1, layout.occupiedRange(projected)),
-                        curMax = select(2, layout.occupiedRange(projected)),
-                        buildingCols = buildingCols,
-                    })
-                    if not trackReport or not trackReport.ok then
-                        local detail = trackReport and trackReport.detail
-                        local detailText = ""
-                        if type(detail) == "table" then
-                            for key, value in pairs(detail) do
-                                detailText = detailText .. ";" .. tostring(key) .. "=" .. tostring(value)
-                            end
+                -- Keep two consecutive track columns between newly added cargo
+                -- platforms. A cargo platform spans two i-columns; therefore its
+                -- first track is at cargoI+2 and the second at cargoI+3.
+                -- Reuse a complete existing track column, otherwise insert exactly
+                -- at the required coordinate (planInsert absorbs an empty column).
+                local trackColumns = {}
+                for offset = 2, 3 do
+                    local desiredTrackI = cargoI + offset
+                    local complete = true
+                    for _, j in ipairs(PLATFORM_SEGMENTS) do
+                        if not layout.trackAt(projected, desiredTrackI, j) then
+                            complete = false
+                            break
                         end
-                        return nil, "track_insert_failed:" .. tostring(trackReport and trackReport.reason) .. detailText
                     end
-                    if (trackReport.droppedBuildings or 0) > 0 then return nil, "track_insert_would_drop_buildings" end
-                    local insertedTrackI
-                    for _, id in ipairs(trackReport.added or {}) do
-                        local d = layout.decode(id)
-                        if d and d.kind == "track" then insertedTrackI = d.i end
+                    if not complete then
+                        local trackModules, trackReport = layout.planInsert(projected, desiredTrackI - 1, {
+                            kind = "track",
+                            asset = trackAsset,
+                            side = "right",
+                            jFrom = PLATFORM_SEGMENTS[1],
+                            jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
+                            slotIMin = lo, slotIMax = expansionHardIMax,
+                            hardIMax = expansionHardIMax,
+                            curMin = select(1, layout.occupiedRange(projected)),
+                            curMax = select(2, layout.occupiedRange(projected)),
+                            buildingCols = buildingCols,
+                        })
+                        if not trackReport or not trackReport.ok then
+                            local detail = trackReport and trackReport.detail
+                            local detailText = ""
+                            if type(detail) == "table" then
+                                for key, value in pairs(detail) do
+                                    detailText = detailText .. ";" .. tostring(key) .. "=" .. tostring(value)
+                                end
+                            end
+                            return nil, "track_insert_failed_at_i=" .. tostring(desiredTrackI) ..
+                                ":" .. tostring(trackReport and trackReport.reason) .. detailText
+                        end
+                        if (trackReport.droppedBuildings or 0) > 0 then
+                            return nil, "track_insert_would_drop_buildings_at_i=" .. tostring(desiredTrackI)
+                        end
+                        local insertedTrackI
+                        for _, id in ipairs(trackReport.added or {}) do
+                            local d = layout.decode(id)
+                            if d and d.kind == "track" then insertedTrackI = d.i end
+                        end
+                        if insertedTrackI ~= desiredTrackI then
+                            return nil, "track_insert_wrong_column:expected=" .. tostring(desiredTrackI) ..
+                                ";actual=" .. tostring(insertedTrackI)
+                        end
+                        projected = trackModules
+                        addedTrack = addedTrack + 1
                     end
-                    if insertedTrackI == nil then return nil, "track_insert_added_no_track_slots" end
-                    newTrackI = insertedTrackI
-                    projected = trackModules
-                    addedTrack = addedTrack + 1
-                end
-                if newTrackI ~= cargoI + 2 then
-                    return nil, "cargo_track_not_adjacent:cargoI=" .. tostring(cargoI) .. ";trackI=" .. tostring(newTrackI)
+                    for _, j in ipairs(PLATFORM_SEGMENTS) do
+                        if not layout.trackAt(projected, desiredTrackI, j) then
+                            return nil, "track_column_incomplete:i=" .. tostring(desiredTrackI) ..
+                                ";j=" .. tostring(j)
+                        end
+                    end
+                    trackColumns[#trackColumns + 1] = desiredTrackI
                 end
                 local overlap = layout.findOverlap(projected)
                 if overlap and #overlap > 0 then return nil, "overlap:" .. table.concat(overlap, "|") end
-                local lone = layout.findLoneTrack(projected, newTrackI)
-                if lone ~= nil then return nil, "lone_track:" .. lone end
+                for _, trackI in ipairs(trackColumns) do
+                    local lone = layout.findLoneTrack(projected, trackI)
+                    if lone ~= nil then return nil, "lone_track:" .. lone end
+                end
                 local _, projectedHi = layout.occupiedRange(projected)
                 if projectedHi > expansionHardIMax then
                     return nil, "station_width_limit_exceeded:occupiedHi=" .. tostring(projectedHi) ..
@@ -632,8 +648,13 @@ local function convert(entity, afterWiden)
                     cargoSlotIds[#cargoSlotIds + 1] = tostring(CARGO_BASE + 1000 * cargoI + 10 * j)
                     trackSlotIds[#trackSlotIds + 1] = tostring(8400000 + 1000 * newTrackI + 10 * j)
                 end
+                for _, trackI in ipairs(trackColumns) do
+                    for _, j in ipairs(PLATFORM_SEGMENTS) do
+                        trackSlotIds[#trackSlotIds + 1] = tostring(8400000 + 1000 * trackI + 10 * j)
+                    end
+                end
                 pairRows[#pairRows + 1] = row.name .. "@cargoI=" .. tostring(cargoI) ..
-                    ";trackI=" .. tostring(newTrackI) .. ";cargoSlots=[" .. table.concat(cargoSlotIds, ",") ..
+                    ";trackI=[" .. table.concat(trackColumns, ",") .. "];cargoSlots=[" .. table.concat(cargoSlotIds, ",") ..
                     "];trackSlots=[" .. table.concat(trackSlotIds, ",") .. "]"
                 curLo, curHi = layout.occupiedRange(projected)
             end
