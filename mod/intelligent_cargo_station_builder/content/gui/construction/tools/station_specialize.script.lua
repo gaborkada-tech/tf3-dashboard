@@ -464,6 +464,11 @@ local function convert(entity)
     local widthReady = (currentWidth == TARGET_WIDTH and widthExact == true) or type(widenPlan) == "table"
     -- ASE's width formula is hi + 9; width 99 therefore permits i <= 90.
     local expansionHardIMax = TARGET_WIDTH - 9
+    emit("Intelligent Cargo Station: width target resolved before expansion; currentWidth=" ..
+        tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) ..
+        "; targetWidth=" .. tostring(TARGET_WIDTH) ..
+        "; wideningPlanned=" .. tostring(type(widenPlan) == "table") ..
+        "; expansionHardIMax=" .. tostring(expansionHardIMax))
 
     -- Dry-run expansion planner: append any remaining required cargo platforms.
     -- This only mutates an in-memory copy. No proposal/command is created here.
