@@ -646,7 +646,6 @@ local function convert(entity, afterWiden)
                 local cargoSlotIds, trackSlotIds = {}, {}
                 for _, j in ipairs(PLATFORM_SEGMENTS) do
                     cargoSlotIds[#cargoSlotIds + 1] = tostring(CARGO_BASE + 1000 * cargoI + 10 * j)
-                    trackSlotIds[#trackSlotIds + 1] = tostring(8400000 + 1000 * newTrackI + 10 * j)
                 end
                 for _, trackI in ipairs(trackColumns) do
                     for _, j in ipairs(PLATFORM_SEGMENTS) do
