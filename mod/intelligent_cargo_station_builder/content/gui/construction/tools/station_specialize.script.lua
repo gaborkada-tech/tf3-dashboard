@@ -441,6 +441,30 @@ local function convert(entity)
         tostring(#universal) .. "; requiredPlatforms=" .. tostring(demandTotal) .. "; conversions=" ..
         tostring(conversions) .. "; assignments=[" .. table.concat(planRows, ",") .. "]; surplusUniversalRemainUnchanged=true")
     if #unknown > 0 then emit("Intelligent Cargo Station: specialization ignored cargo without explicit platform class; " .. table.concat(unknown, ",")) end
+    -- Resolve the target station width before planning any additional platforms.
+    -- Current CONSTRUCTION.slots only describe the materialized grid, not the
+    -- capacity of the ASE widened construction.
+    local widthReadOk, currentWidth, widthExact = pcall(ops.stationWidthLimit, conEntity)
+    if not widthReadOk then
+        emit("Intelligent Cargo Station: width planning unavailable; reason=" .. tostring(currentWidth))
+        return
+    end
+    local widenPlan = nil
+    if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
+        local widenOk, result = pcall(ops.planWiden, conEntity, TARGET_WIDTH, { rawEntity = entity })
+        if not widenOk or type(result) ~= "table" or result.ok ~= true then
+            local reason = widenOk and type(result) == "table" and result.reason or tostring(result)
+            emit("Intelligent Cargo Station: width planning FAILED; currentWidth=" ..
+                tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) .. "; reason=" .. tostring(reason))
+            widenPlan = false
+        else
+            widenPlan = result
+        end
+    end
+    local widthReady = (currentWidth == TARGET_WIDTH and widthExact == true) or type(widenPlan) == "table"
+    -- ASE's width formula is hi + 9; width 99 therefore permits i <= 90.
+    local expansionHardIMax = TARGET_WIDTH - 9
+
     -- Dry-run expansion planner: append any remaining required cargo platforms.
     -- This only mutates an in-memory copy. No proposal/command is created here.
     local missing = {}
@@ -450,6 +474,7 @@ local function convert(entity)
     end
 
     local function planExpansion(sourceModules)
+        if not widthReady then return nil, "target_station_width_unavailable" end
         local projected = {}
         for id, entry in pairs(sourceModules) do projected[id] = entry end
         local cargoTemplate, trackTemplate, trackI
@@ -475,7 +500,7 @@ local function convert(entity)
         local lo, slotHi = ops.stationLimits(con)
         local curLo, curHi = layout.occupiedRange(projected)
         local _, info = layout.read(projected)
-        if slotHi == nil or curHi == nil or info.jMin == nil or info.jMax == nil then
+        if lo == nil or curHi == nil or info.jMin == nil or info.jMax == nil then
             return nil, "station_slot_or_j_range_unavailable"
         end
         local buildingCols = ops.buildingColumns(con, projected)
@@ -489,7 +514,8 @@ local function convert(entity)
                     side = "right",
                     jFrom = PLATFORM_SEGMENTS[1],
                     jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
-                    slotIMin = lo, slotIMax = slotHi,
+                    slotIMin = lo, slotIMax = expansionHardIMax,
+                    hardIMax = expansionHardIMax,
                     curMin = curLo, curMax = curHi,
                     buildingCols = buildingCols,
                 })
@@ -523,7 +549,8 @@ local function convert(entity)
                         side = "right",
                         jFrom = PLATFORM_SEGMENTS[1],
                         jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
-                        slotIMin = lo, slotIMax = slotHi,
+                        slotIMin = lo, slotIMax = expansionHardIMax,
+                        hardIMax = expansionHardIMax,
                         curMin = select(1, layout.occupiedRange(projected)),
                         curMax = select(2, layout.occupiedRange(projected)),
                         buildingCols = buildingCols,
@@ -557,8 +584,9 @@ local function convert(entity)
                 local lone = layout.findLoneTrack(projected, newTrackI)
                 if lone ~= nil then return nil, "lone_track:" .. lone end
                 local _, projectedHi = layout.occupiedRange(projected)
-                if projectedHi > slotHi then
-                    return nil, "station_slot_limit_exceeded:occupiedHi=" .. tostring(projectedHi) .. ";slotHi=" .. tostring(slotHi)
+                if projectedHi > expansionHardIMax then
+                    return nil, "station_width_limit_exceeded:occupiedHi=" .. tostring(projectedHi) ..
+                        ";hardIMax=" .. tostring(expansionHardIMax) .. ";targetWidth=" .. tostring(TARGET_WIDTH)
                 end
                 local cargoSlotIds, trackSlotIds = {}, {}
                 for _, j in ipairs(PLATFORM_SEGMENTS) do
@@ -571,7 +599,8 @@ local function convert(entity)
                 curLo, curHi = layout.occupiedRange(projected)
             end
         end
-        return { modules = projected, cargo = addedCargo, tracks = addedTrack, rows = pairRows }
+        return { modules = projected, cargo = addedCargo, tracks = addedTrack, rows = pairRows,
+            hardIMax = expansionHardIMax, currentSlotMax = slotHi }
     end
 
     local expansion, expansionError
@@ -597,7 +626,10 @@ local function convert(entity)
             "}; newCargoPlatforms=" .. tostring(expansion.cargo) ..
             "; newTrackColumns=" .. tostring(expansion.tracks) ..
             "; pairs=[" .. table.concat(expansion.rows, ",") ..
-            "]; everyNewPlatformHasAdjacentTrack=true; expansionOnlyInMemory=true; expansionNotApplied=true")
+            "]; currentSlotMax=" .. tostring(expansion.currentSlotMax) ..
+            "; plannedHardIMax=" .. tostring(expansion.hardIMax) ..
+            "; targetWidth=" .. tostring(TARGET_WIDTH) ..
+            "; everyNewPlatformHasAdjacentTrack=true; expansionOnlyInMemory=true; expansionNotApplied=true")
     end
 
     if conversions == 0 then
@@ -611,22 +643,8 @@ local function convert(entity)
     -- Combine ASE widening and platform specialization into one construction rebuild.
     -- This preserves ASE's width/length parameters instead of rebuilding back to the
     -- original narrow construction with only the changed modules.
-    local widthReadOk, currentWidth, widthExact = pcall(ops.stationWidthLimit, conEntity)
-    if not widthReadOk then
-        emit("Intelligent Cargo Station: specialization aborted; current station width could not be read: " .. tostring(currentWidth))
-        return
-    end
-    local widenPlan = nil
     local newParams, rollbackParams, targetConstruction = nil, nil, nil
-    if currentWidth ~= TARGET_WIDTH or widthExact ~= true then
-        local widenOk, result = pcall(ops.planWiden, conEntity, TARGET_WIDTH, { rawEntity = entity })
-        if not widenOk or type(result) ~= "table" or result.ok ~= true then
-            local reason = widenOk and type(result) == "table" and result.reason or tostring(result)
-            emit("Intelligent Cargo Station: specialization aborted; width plan failed; currentWidth=" ..
-                tostring(currentWidth) .. "; widthExact=" .. tostring(widthExact) .. "; reason=" .. tostring(reason))
-            return
-        end
-        widenPlan = result
+    if type(widenPlan) == "table" then
         newParams = widenPlan.newParams
         targetConstruction = widenPlan.report and widenPlan.report.res
         rollbackParams = widenPlan.rollback and widenPlan.rollback.params
@@ -635,6 +653,9 @@ local function convert(entity)
             emit("Intelligent Cargo Station: specialization aborted; ASE width plan is incomplete.")
             return
         end
+    elseif widenPlan == false then
+        emit("Intelligent Cargo Station: specialization aborted; target width could not be planned.")
+        return
     else
         newParams = ops.getRebuildParams(con)
         rollbackParams = ops.getRebuildParams(con)
