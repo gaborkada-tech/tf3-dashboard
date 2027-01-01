@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.20.2"  # companion version (semver); build_release.py reads this line
+VERSION = "0.20.3"  # companion version (semver); build_release.py reads this line
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "collector"))
@@ -70,7 +70,7 @@ ALLOWED_CMDS = {
     "select_entity": ("entity",), "open_line_manager": ("line",), "close_windows": (),
     "vehicle_stop": ("vehicle",), "vehicle_start": ("vehicle",), "vehicle_reverse": ("vehicle",),
     "vehicle_depart": ("vehicle",), "vehicle_to_depot": ("vehicle",),
-    "vehicle_buy": ("line",),
+    "vehicle_buy": ("line",), "vehicle_sell": ("vehicle",),
     # lines (departure configuration of stops, whole-line vehicle actions, rename)
     "line_set_stop": ("line", "stop"), "line_set_all_stops": ("line",), "line_set_terminals": ("line", "stop", "main"),
     "line_stop_all": ("line",), "line_start_all": ("line",), "line_all_to_depot": ("line",),
