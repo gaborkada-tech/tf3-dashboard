@@ -113,39 +113,45 @@ local function placementCenter(captureParams)
         print("Intelligent Cargo Station: captureParams: " .. describeCaptureParams(captureParams))
     end
 
-    local ok, result, readError = pcall(function()
-        local scriptEntity = api.engine.system.gameScriptSystem.getEntityForGameScript(
-            "advanced_station_builder::/stations/advanced_station_builder/links.gs.lua"
-        )
-        if scriptEntity == nil then
-            return nil, "ASB GameScript entity not found"
+    -- Construction template callbacks run in the GUI Lua state. api.engine is
+    -- not exposed there; read the current placement anchor from the GUI mouse.
+    local ok, available, positionOrError = pcall(function()
+        if type(api) ~= "table" or type(api.gui) ~= "table"
+                or type(api.gui.mouse) ~= "table" then
+            return false, "api.gui.mouse unavailable"
         end
-        local component = api.engine.getComponent(scriptEntity, api.type.ComponentType.GAME_SCRIPT)
-        if component == nil or type(component.state) ~= "table" then
-            return nil, "ASB GAME_SCRIPT component/state unavailable"
+        if type(api.gui.mouse.hasTerrainPosition) ~= "function"
+                or type(api.gui.mouse.getTerrainPosition) ~= "function" then
+            return false, "mouse terrain-position functions unavailable"
         end
-        local position = component.state.previewPosition
-        if type(position) ~= "table"
-                or type(position.x) ~= "number"
-                or type(position.y) ~= "number"
-                or type(position.z) ~= "number" then
-            return nil, "previewPosition not stored in ASB GameScript state"
+        if not api.gui.mouse.hasTerrainPosition() then
+            return false, "mouse has no terrain position"
         end
-        return { x = position.x, y = position.y, z = position.z }
+        return true, api.gui.mouse.getTerrainPosition()
     end)
 
     if not ok then
-        print("Intelligent Cargo Station: ASB preview state read failed: " .. tostring(result))
+        print("Intelligent Cargo Station: GUI terrain position read failed: " .. tostring(available))
         return nil
     end
-    if type(result) ~= "table" then
-        print("Intelligent Cargo Station: ASB preview state unavailable: " .. tostring(readError or "unknown reason"))
+    if not available then
+        print("Intelligent Cargo Station: GUI terrain position unavailable: " .. tostring(positionOrError))
         return nil
     end
 
-    print(string.format("Intelligent Cargo Station: ASB preview position read: (%.3f, %.3f, %.3f)",
-        result.x, result.y, result.z))
-    return result
+    local position = positionOrError
+    if type(position) ~= "table"
+            or type(position.x) ~= "number"
+            or type(position.y) ~= "number"
+            or type(position.z) ~= "number" then
+        print("Intelligent Cargo Station: GUI terrain position has unexpected format: "
+            .. describeCaptureParams(position, 1, 10))
+        return nil
+    end
+
+    print(string.format("Intelligent Cargo Station: terrain position read: (%.3f, %.3f, %.3f)",
+        position.x, position.y, position.z))
+    return { x = position.x, y = position.y, z = position.z }
 end
 
 local function stationParams(params)
