@@ -1,10 +1,4 @@
+-- Hidden test tool registration. Keep the implementation available for future testing.
 function data()
-    return {
-        type = "construction_tool",
-        data = {
-            getDefinitionFn = {
-                fileName = "intelligent_cargo_station_builder::/gui/construction/tools/station_convert_test.script@getDefinition_convert_test",
-            },
-        },
-    }
+    return {}
 end
