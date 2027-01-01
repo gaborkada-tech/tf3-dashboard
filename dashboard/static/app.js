@@ -85,6 +85,32 @@
   $("#set-history").addEventListener("input", e => { settings.history = +e.target.value; applySettings(); refresh(true); });
   $("#set-bal-years").addEventListener("input", e => { settings.balYears = +e.target.value; applySettings(); refresh(true); });
   $("#set-finance").addEventListener("change", e => { settings.finance = e.target.checked; applySettings(); });
+  const autoBuyToggle = $("#set-auto-buy");
+  async function loadAutoBuySetting() {
+    try {
+      const r = await fetch("/api/auto_buy");
+      const j = await r.json();
+      if (r.ok && autoBuyToggle) autoBuyToggle.checked = j.enabled === true;
+    } catch (e) { console.warn("Could not load automatic purchase setting:", e); }
+  }
+  autoBuyToggle.addEventListener("change", async e => {
+    const checkbox = e.target;
+    checkbox.disabled = true;
+    try {
+      const r = await fetch("/api/auto_buy", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: checkbox.checked })
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || r.status);
+      checkbox.checked = j.enabled === true;
+    } catch (err) {
+      checkbox.checked = !checkbox.checked;
+      console.error("Could not update automatic purchase setting:", err);
+      alert("Automatic purchase setting could not be saved: " + err.message);
+    } finally { checkbox.disabled = false; }
+  });
+  loadAutoBuySetting();
   $("#set-keys").addEventListener("change", e => { settings.keys = e.target.checked; applySettings(); });
   $("#set-clock").addEventListener("change", e => { settings.clock = e.target.checked; applySettings(); refresh(true); });
   $("#set-smooth").addEventListener("change", e => { settings.smooth = e.target.checked; applySettings(); });
