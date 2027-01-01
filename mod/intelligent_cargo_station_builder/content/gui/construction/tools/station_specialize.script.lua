@@ -671,13 +671,23 @@ local function convert(entity, afterWiden)
             "; everyNewPlatformHasAdjacentTrack=true; expansionOnlyInMemory=true; expansionNotApplied=true")
     end
 
-    if conversions == 0 then
-        emit("Intelligent Cargo Station: specialization SKIPPED; no universal platform can be assigned.")
+    if #missing > 0 and expansion == nil then
+        emit("Intelligent Cargo Station: rebuild aborted; required platform expansion is not valid; reason=" ..
+            tostring(expansionError) .. "; no partial specialization applied.")
+        return
+    end
+    if expansion ~= nil then
+        newModules = expansion.modules
+        emit("Intelligent Cargo Station: expansion APPLY READY; cargoPlatforms=" ..
+            tostring(expansion.cargo) .. "; trackColumns=" .. tostring(expansion.tracks) ..
+            "; allPairsAdjacent=true")
+    elseif conversions == 0 then
+        emit("Intelligent Cargo Station: specialization SKIPPED; no conversion or expansion required.")
         return
     end
 
-    local beforeCount, beforeSignature = countModules(modules), signature(modules)
-    local expectedSignature = signature(newModules)
+    local beforeCount = countModules(modules)
+    local expectedCount, expectedSignature = countModules(newModules), signature(newModules)
 
     -- Combine ASE widening and platform specialization into one construction rebuild.
     -- This preserves ASE's width/length parameters instead of rebuilding back to the
@@ -715,7 +725,9 @@ local function convert(entity, afterWiden)
     end
     local plan = {
         ok = true, mode = "module", proposal = proposal,
-        report = { action = "module", atI = universal[1].i },
+        report = { action = "module_and_expansion", atI = universal[1] and universal[1].i or -1,
+            addedCargoPlatforms = expansion and expansion.cargo or 0,
+            addedTrackColumns = expansion and expansion.tracks or 0 },
         conEntity = conEntity, conFile = targetConstruction or con.fileName, rawEntity = entity,
         oldModules = modules, rollback = { entity = conEntity, params = rollbackParams },
     }
@@ -730,12 +742,14 @@ local function convert(entity, afterWiden)
             local after = component(newEntity, api.type.ComponentType.CONSTRUCTION)
             if after and after.params and type(after.params.modules) == "table" then
                 local afterModules = after.params.modules
-                local preserved = countModules(afterModules) == beforeCount and signature(afterModules) == expectedSignature
+                local afterCount = countModules(afterModules)
+                local preserved = afterCount == expectedCount and signature(afterModules) == expectedSignature
                 local afterWidth, afterWidthExact = ops.stationWidthLimit(newEntity)
                 local widthVerified = afterWidth == TARGET_WIDTH and afterWidthExact == true
                 status = (preserved and widthVerified) and "VERIFIED" or "VERIFY_FAILED"
                 details = details .. "; modulesBefore=" .. tostring(beforeCount) ..
-                    "; modulesAfter=" .. tostring(countModules(afterModules)) ..
+                    "; modulesExpected=" .. tostring(expectedCount) ..
+                    "; modulesAfter=" .. tostring(afterCount) ..
                     "; moduleSnapshotMatchesPlan=" .. tostring(preserved) ..
                     "; widthAfter=" .. tostring(afterWidth) ..
                     "; widthExact=" .. tostring(afterWidthExact) ..
@@ -761,7 +775,7 @@ local recipe = constructionReactUtil.RegisterCustomSelectorBasedActionRecipe(
             if resolve(entity) == nil then return nil end
             return { param = {
                 recipe = constructionReactUtil.SimpleTooltipRecipe,
-                param = { message = { message = "Widen the station to 99 when needed and specialize universal cargo platforms from catchment demand. Log a dry-run plan for any missing platforms and adjacent tracks; expansion is not built yet. Existing specialized platforms and surplus universal platforms remain unchanged." } },
+                param = { message = { message = "Widen the station to 99 when needed, specialize universal cargo platforms, and build any missing cargo platforms with adjacent tracks. Existing specialized platforms and surplus universal platforms remain unchanged." } },
             } }
         end,
         onSelect = function(_params, entity)
@@ -779,7 +793,7 @@ M.getDefinition_specialize = function(constructionDefinition, _repository, _para
         icon = { icon = icon, lockedIcon = icon },
         previewIcon = { icon = "advanced_station_editor::/gui/construction/tools/tool_preview.tga" },
         name = "Specialize cargo platforms",
-        description = "Convert universal cargo platforms according to catchment demand and log a dry-run plan for missing cargo platforms and adjacent tracks; expansion is not built yet.",
+        description = "Widen the station when needed, specialize universal cargo platforms, and add any missing cargo platforms with adjacent tracks.",
         action = "ACTION_CUSTOM",
         availability = { yearFrom = 0, yearTo = 0 },
         params = {},
