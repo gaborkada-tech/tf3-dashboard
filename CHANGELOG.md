@@ -1,3 +1,6 @@
+## Companion 0.20.4 – 1 January 2027
+- Automatic bus and tram purchases and sales now have independent daily limits: up to one purchase and one sale per in-game day. Manual actions count toward the matching limit.
+
 ## Companion 0.20.3 – 1 January 2027
 - Added optional automatic bus and tram sales after a continuous two-game-day recommendation. Sales and purchases share a one-vehicle-action-per-game-day limit and require a running, unpaused game.
 
