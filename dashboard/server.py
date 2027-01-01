@@ -51,7 +51,7 @@ _cmd_dir_checked = [0.0]
 CMD_DISABLED = False
 _cmd_lock = threading.Lock()
 _AUTO_BUY_LOCK = threading.RLock()
-_AUTO_BUY_STATE: dict = {"enabled": False, "pending": {}, "enabled_sell": False, "pending_sell": {}, "last_buy_day": {}}
+_AUTO_BUY_STATE: dict = {"enabled": False, "pending": {}, "enabled_sell": False, "pending_sell": {}, "last_buy_day": {}, "last_sell_day": {}}
 _AUTO_BUY_THREAD_STARTED = False
 # Requests are answered only when the Host header names this server. Without this check a page whose domain is made
 # to resolve to 127.0.0.1 (DNS rebinding) could read the whole API and post to it from the player's own browser.
@@ -220,6 +220,9 @@ def _auto_buy_load() -> None:
                 "enabled_sell": value.get("enabled_sell") is True,
                 "pending_sell": value.get("pending_sell") if isinstance(value.get("pending_sell"), dict) else {},
                 "last_buy_day": value.get("last_buy_day") if isinstance(value.get("last_buy_day"), dict) else {},
+                # Older versions used one shared daily limit. Preserve it for both actions on upgrade day.
+                "last_sell_day": value.get("last_sell_day") if isinstance(value.get("last_sell_day"), dict)
+                                 else dict(value.get("last_buy_day")) if isinstance(value.get("last_buy_day"), dict) else {},
             }
     except (OSError, ValueError):
         pass
@@ -263,9 +266,13 @@ def set_auto_sell(body: dict) -> dict:
         return api_auto_sell({})
 
 
-def _auto_buy_mark_purchase(gid: int, day_number: int) -> None:
+def _auto_vehicle_mark_action(gid: int, day_number: int, action: str) -> None:
+    """Record a manual or automatic buy/sell against that action's independent daily limit."""
+    if action not in ("buy", "sell"):
+        return
     with _AUTO_BUY_LOCK:
-        _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
+        key = "last_buy_day" if action == "buy" else "last_sell_day"
+        _AUTO_BUY_STATE[key][str(gid)] = day_number
         _auto_buy_save_locked()
 
 
@@ -335,29 +342,37 @@ def _auto_buy_worker() -> None:
                                         first_day = int(item.get("first_day", day_number))
                                         if day_number - first_day >= 2:
                                             ready.append((first_day, item["line_id"], item["vehicle_type"], action, key, item))
-                                last_day = int(_AUTO_BUY_STATE["last_buy_day"].get(str(gid), -1))
-                                if day_number < last_day:
-                                    # Loading an older save moves the calendar backwards; don't inherit
-                                    # the daily action limit from the future timeline.
-                                    last_day = day_number - 1
-                                    _AUTO_BUY_STATE["last_buy_day"][str(gid)] = last_day
-                                if ready and day_number > last_day:
+                                last_buy_day = int(_AUTO_BUY_STATE["last_buy_day"].get(str(gid), -1))
+                                last_sell_day = int(_AUTO_BUY_STATE["last_sell_day"].get(str(gid), -1))
+                                # Loading an older save moves the calendar backwards; reset each limit independently.
+                                if day_number < last_buy_day:
+                                    last_buy_day = day_number - 1
+                                    _AUTO_BUY_STATE["last_buy_day"][str(gid)] = last_buy_day
+                                if day_number < last_sell_day:
+                                    last_sell_day = day_number - 1
+                                    _AUTO_BUY_STATE["last_sell_day"][str(gid)] = last_sell_day
+                                if ready:
                                     ready.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-                                    _, line_id, vehicle_type, action, key, item = ready[0]
-                                    try:
-                                        if action == "buy":
-                                            write_command("vehicle_buy", {"line": int(line_id)})
-                                            console.say(f"automatic vehicle purchase sent: {vehicle_type} line #{line_id}", "ok")
-                                        else:
-                                            write_command("vehicle_sell", {"vehicle": int(item["vehicle_id"])})
-                                            console.say(f"automatic vehicle sale sent: {vehicle_type} vehicle #{item['vehicle_id']} (line #{line_id})", "ok")
-                                        _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
-                                        if action == "buy":
-                                            buy_pending[key]["last_purchase_day"] = day_number
-                                        else:
-                                            sell_pending.pop(key, None)
-                                    except (ValueError, OSError) as exc:
-                                        console.say(f"automatic vehicle {action} failed: {exc}", "warn")
+                                    for _, line_id, vehicle_type, action, key, item in ready:
+                                        last_action_day = last_buy_day if action == "buy" else last_sell_day
+                                        if day_number <= last_action_day:
+                                            continue
+                                        try:
+                                            if action == "buy":
+                                                write_command("vehicle_buy", {"line": int(line_id)})
+                                                console.say(f"automatic vehicle purchase sent: {vehicle_type} line #{line_id}", "ok")
+                                                last_buy_day = day_number
+                                                _AUTO_BUY_STATE["last_buy_day"][str(gid)] = day_number
+                                                buy_pending[key]["last_purchase_day"] = day_number
+                                            else:
+                                                write_command("vehicle_sell", {"vehicle": int(item["vehicle_id"])})
+                                                console.say(f"automatic vehicle sale sent: {vehicle_type} vehicle #{item['vehicle_id']} (line #{line_id})", "ok")
+                                                last_sell_day = day_number
+                                                _AUTO_BUY_STATE["last_sell_day"][str(gid)] = day_number
+                                                sell_pending.pop(key, None)
+                                            break  # at most one action of each type per game day
+                                        except (ValueError, OSError) as exc:
+                                            console.say(f"automatic vehicle {action} failed: {exc}", "warn")
                             _auto_buy_save_locked()
         except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
             console.say(f"automatic vehicle action check failed: {exc}", "warn")
@@ -5328,7 +5343,7 @@ class Handler(BaseHTTPRequestHandler):
                 if live.get("fresh") and live.get("latest_gid") is not None:
                     day = one("SELECT year,month,day FROM snapshot WHERE game_id=? ORDER BY snapshot_id DESC LIMIT 1", (live["latest_gid"],))
                     if day and all(day.get(k) is not None for k in ("year", "month", "day")):
-                        _auto_buy_mark_purchase(int(live["latest_gid"]), datetime.date(int(day["year"]), int(day["month"]), int(day["day"])).toordinal())
+                        _auto_vehicle_mark_action(int(live["latest_gid"]), datetime.date(int(day["year"]), int(day["month"]), int(day["day"])).toordinal(), "buy" if command_name == "vehicle_buy" else "sell")
             console.say(f"command -> game: {body.get('cmd')} {json.dumps(body.get('args') or {})}", "info")
             self._send(200, json.dumps({"ok": True, **res}).encode(), "application/json; charset=utf-8")
         except (ValueError, TypeError, zipfile.BadZipFile) as e:
