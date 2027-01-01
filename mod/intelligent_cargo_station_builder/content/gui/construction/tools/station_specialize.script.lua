@@ -463,6 +463,13 @@ local function convert(entity)
         end
         if cargoTemplate == nil then return nil, "no_existing_cargo_asset_template" end
         if trackTemplate == nil then return nil, "no_existing_track_asset_template" end
+        -- Normalize a specialized sample (e.g. *_goods.module) back to its era base
+        -- before adding the requested specialization suffix.
+        local cargoBase = cargoTemplate
+        for _, className in ipairs(CLASS_ORDER) do
+            local normalized, count = string.gsub(cargoBase, CLASS_SUFFIX[className] .. "%.module$", ".module")
+            if count > 0 then cargoBase = normalized; break end
+        end
         local trackAsset = ops.retargetTrack(con, trackTemplate)
         local lo, slotHi = ops.stationLimits(con)
         local curLo, curHi = layout.occupiedRange(projected)
@@ -477,7 +484,7 @@ local function convert(entity)
                 local anchor = select(2, layout.occupiedRange(projected))
                 local cargoModules, cargoReport = layout.planInsert(projected, anchor, {
                     kind = "platform_cargo",
-                    asset = string.gsub(cargoTemplate, "%.module$", CLASS_SUFFIX[row.name] .. ".module"),
+                    asset = string.gsub(cargoBase, "%.module$", CLASS_SUFFIX[row.name] .. ".module"),
                     side = "right",
                     jFrom = PLATFORM_SEGMENTS[1],
                     jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
