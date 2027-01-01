@@ -686,7 +686,7 @@ local function convert(entity)
         oldModules = modules, rollback = { entity = conEntity, params = rollbackParams },
     }
     emit("Intelligent Cargo Station: rebuild plan; currentWidth=" .. tostring(currentWidth) ..
-        "; targetWidth=99; wideningApplied=" .. tostring(widenPlan ~= nil) ..
+        "; targetWidth=99; wideningPlanned=" .. tostring(type(widenPlan) == "table") ..
         "; targetConstruction=" .. tostring(targetConstruction or con.fileName) ..
         "; aseForwardDist=" .. tostring(newParams.aseForwardDist))
     local applyOk, applyResult = pcall(ops.apply, plan, function(success, rolledBack)
