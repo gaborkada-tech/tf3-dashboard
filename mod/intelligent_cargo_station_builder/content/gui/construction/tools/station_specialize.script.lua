@@ -830,10 +830,18 @@ local function convert(entity, afterWiden)
         emit("Intelligent Cargo Station: specialization aborted; target width could not be planned.")
         return
     else
-        newParams = ops.getRebuildParams(con)
-        rollbackParams = ops.getRebuildParams(con)
-        if type(newParams) ~= "table" or type(rollbackParams) ~= "table" then
-            emit("Intelligent Cargo Station: specialization aborted; rebuild or rollback params unavailable.")
+        local paramsOk, paramsResult = pcall(ops.getRebuildParams, con)
+        if not paramsOk or type(paramsResult) ~= "table" then
+            emit("Intelligent Cargo Station: specialization aborted; rebuild params resolution failed: " ..
+                tostring(paramsResult))
+            return
+        end
+        newParams = paramsResult
+        rollbackParams = {}
+        for key, value in pairs(paramsResult) do rollbackParams[key] = value end
+        targetConstruction = con.fileName
+        if type(targetConstruction) ~= "string" or targetConstruction == "" then
+            emit("Intelligent Cargo Station: specialization aborted; current construction resource unavailable.")
             return
         end
     end
