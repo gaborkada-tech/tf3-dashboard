@@ -544,6 +544,69 @@ local function convert(entity, afterWiden)
         end
         local buildingCols = ops.buildingColumns(con, projected)
         local addedCargo, addedTrack, pairRows = 0, 0, {}
+
+        -- The first new platform also needs a two-column track gap from the
+        -- station's existing rightmost cargo platform. Previously tracks were
+        -- only added after each new platform, leaving this boundary unconnected.
+        local rightmostCargoI
+        for id in pairs(projected) do
+            local d = layout.decode(id)
+            if d and d.kind == "platform_cargo" then
+                rightmostCargoI = rightmostCargoI and math.max(rightmostCargoI, d.i) or d.i
+            end
+        end
+        if rightmostCargoI ~= nil then
+            for offset = 2, 3 do
+                local desiredTrackI = rightmostCargoI + offset
+                local complete = true
+                for _, j in ipairs(PLATFORM_SEGMENTS) do
+                    if not layout.trackAt(projected, desiredTrackI, j) then
+                        complete = false
+                        break
+                    end
+                end
+                if not complete then
+                    local trackModules, trackReport = layout.planInsert(projected, desiredTrackI - 1, {
+                        kind = "track",
+                        asset = trackAsset,
+                        side = "right",
+                        jFrom = PLATFORM_SEGMENTS[1],
+                        jTo = PLATFORM_SEGMENTS[#PLATFORM_SEGMENTS],
+                        slotIMin = lo, slotIMax = expansionHardIMax,
+                        hardIMax = expansionHardIMax,
+                        curMin = select(1, layout.occupiedRange(projected)),
+                        curMax = select(2, layout.occupiedRange(projected)),
+                        buildingCols = buildingCols,
+                    })
+                    if not trackReport or not trackReport.ok then
+                        return nil, "boundary_track_insert_failed_at_i=" .. tostring(desiredTrackI) ..
+                            ":" .. tostring(trackReport and trackReport.reason)
+                    end
+                    if (trackReport.droppedBuildings or 0) > 0 then
+                        return nil, "boundary_track_insert_would_drop_buildings_at_i=" .. tostring(desiredTrackI)
+                    end
+                    local insertedTrackI
+                    for _, id in ipairs(trackReport.added or {}) do
+                        local d = layout.decode(id)
+                        if d and d.kind == "track" then insertedTrackI = d.i end
+                    end
+                    if insertedTrackI ~= desiredTrackI then
+                        return nil, "boundary_track_insert_wrong_column:expected=" .. tostring(desiredTrackI) ..
+                            ";actual=" .. tostring(insertedTrackI)
+                    end
+                    projected = trackModules
+                    addedTrack = addedTrack + 1
+                end
+                for _, j in ipairs(PLATFORM_SEGMENTS) do
+                    if not layout.trackAt(projected, desiredTrackI, j) then
+                        return nil, "boundary_track_column_incomplete:i=" .. tostring(desiredTrackI) ..
+                            ";j=" .. tostring(j)
+                    end
+                end
+            end
+            curLo, curHi = layout.occupiedRange(projected)
+        end
+
         for _, row in ipairs(missing) do
             for _ = 1, row.count do
                 local anchor = select(2, layout.occupiedRange(projected))
