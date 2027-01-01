@@ -3472,6 +3472,10 @@ local COMMANDS = {
 	vehicle_depart = function(args) return sendCmd(api.cmd.makeVehicleTryToDepartCmd(vehicleEntity(args))) end,
 	vehicle_to_depot = function(args) return sendCmd(api.cmd.makeVehicleSendToDepotCmd(vehicleEntity(args), false)) end,
 	vehicle_buy = function(args) return buyVehicleForLine(args) end,
+	vehicle_sell = function(args)
+		local v = vehicleEntity(args)
+		return sendCmd(api.cmd.makeVehicleSellCmd({v}))
+	end,
 	-- ---- lines
 	-- Edit the departure configuration of one stop. Same mechanism as the game's cargo filter window:
 	-- copy the Line component, change the fields given in args, send the whole line back.
