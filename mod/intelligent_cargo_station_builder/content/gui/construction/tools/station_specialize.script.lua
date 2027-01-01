@@ -830,18 +830,25 @@ local function convert(entity, afterWiden)
         emit("Intelligent Cargo Station: specialization aborted; target width could not be planned.")
         return
     else
-        local paramsOk, paramsResult = pcall(ops.getRebuildParams, con)
-        if not paramsOk or type(paramsResult) ~= "table" then
-            emit("Intelligent Cargo Station: specialization aborted; rebuild params resolution failed: " ..
-                tostring(paramsResult))
-            return
-        end
-        newParams = paramsResult
-        rollbackParams = {}
-        for key, value in pairs(paramsResult) do rollbackParams[key] = value end
-        targetConstruction = con.fileName
-        if type(targetConstruction) ~= "string" or targetConstruction == "" then
-            emit("Intelligent Cargo Station: specialization aborted; current construction resource unavailable.")
+        local prepOk, prepError = pcall(function()
+            emit("Intelligent Cargo Station: rebuild preparation; requesting params.")
+            local paramsResult = ops.getRebuildParams(con)
+            if type(paramsResult) ~= "table" then
+                error("getRebuildParams_returned_" .. type(paramsResult))
+            end
+            newParams = paramsResult
+            emit("Intelligent Cargo Station: rebuild preparation; params received.")
+            rollbackParams = {}
+            for key, value in pairs(paramsResult) do rollbackParams[key] = value end
+            emit("Intelligent Cargo Station: rebuild preparation; rollback params copied.")
+            targetConstruction = con.fileName
+            emit("Intelligent Cargo Station: rebuild preparation; construction=" .. tostring(targetConstruction))
+            if type(targetConstruction) ~= "string" or targetConstruction == "" then
+                error("current_construction_resource_unavailable")
+            end
+        end)
+        if not prepOk then
+            emit("Intelligent Cargo Station: specialization aborted; rebuild preparation ERROR: " .. tostring(prepError))
             return
         end
     end
