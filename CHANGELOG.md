@@ -1,3 +1,6 @@
+## Companion 0.20.6 – 2 January 2027
+- Fixed supply-chain passenger reachability: active bus stops now qualify industries through the station's exported catchment stock lists, with a town-name prefix fallback for other industries in towns served by buses. Export Hubs remain exempt.
+
 ## Companion 0.20.5 – 2 January 2027
 - Supply-chain recommendations now include producer and receiving industries only when an active bus line serves the industry's catchment. Export Hubs remain exempt; town receivers are unchanged.
 
