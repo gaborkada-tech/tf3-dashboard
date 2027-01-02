@@ -2528,7 +2528,6 @@ def api_supply_chain(q: dict) -> dict:
         # consume fertilizer while producing their own cargo.
         outputs = [r for r in items
                    if r["direction"] == "out"
-                   and float(r.get("produced_year") or 0) > 0
                    and float(r.get("max_prod_year") or 0) > 0]
         if not outputs or int(industry_id) not in passenger_served_industry_ids:
             continue
