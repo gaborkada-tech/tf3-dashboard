@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.20.4"  # companion version (semver); build_release.py reads this line
+VERSION = "0.20.5"  # companion version (semver); build_release.py reads this line
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "collector"))
@@ -2228,6 +2228,52 @@ def api_supply_chain(q: dict) -> dict:
             "station_name": stop.get("station_name") or "", "stop_name": stop.get("stop_name") or ""})
     industry_stock = {r["industry_id"]: r.get("stock_list") for r in rows(
         "SELECT industry_id, stock_list FROM industry WHERE game_id=?", (gid,))}
+    # An industry is considered connected to the passenger network only when an
+    # active bus line (at least one assigned bus) has a stop in its catchment.
+    # This is the reachability gate for both source and receiving industries.
+    bus_line_ids = {
+        int(v["line_id"]) for v in active_vehicles
+        if v.get("line_id") is not None
+        and str(v.get("carrier") or "").upper() == "ROAD"
+        and str(v.get("icon_type") or "").casefold() == "bus"
+    }
+    industry_names = {
+        int(r["industry_id"]): str(r.get("name") or "")
+        for r in cargo_rows
+    }
+    passenger_served_industry_ids: set[int] = set()
+    for industry_id, stock_id in industry_stock.items():
+        try:
+            stock_id = int(stock_id) if stock_id is not None else None
+        except (TypeError, ValueError):
+            stock_id = None
+        name = " ".join(industry_names.get(int(industry_id), "").casefold().split())
+        for line_id in bus_line_ids:
+            for stop in stops_by_line.get(line_id, []):
+                stop_name = " ".join(
+                    (str(stop.get("station_name") or "") + " " + str(stop.get("stop_name") or "")).casefold().split())
+                if ((stock_id is not None and stock_id in stop.get("stock_ids", set()))
+                        or (name and name in stop_name)):
+                    passenger_served_industry_ids.add(int(industry_id))
+                    break
+            if int(industry_id) in passenger_served_industry_ids:
+                break
+
+    # Keep only passenger-connected industry receivers and booster targets.
+    # Export Hubs are stored separately and intentionally bypass this filter.
+    for cargo_id, receivers in list(industry_receivers.items()):
+        industry_receivers[cargo_id] = [
+            r for r in receivers if int(r["industry_id"]) in passenger_served_industry_ids
+        ]
+        if not industry_receivers[cargo_id]:
+            del industry_receivers[cargo_id]
+    for cargo_id, receivers in list(booster_receivers.items()):
+        booster_receivers[cargo_id] = [
+            r for r in receivers if int(r["target_id"]) in passenger_served_industry_ids
+        ]
+        if not booster_receivers[cargo_id]:
+            del booster_receivers[cargo_id]
+
     active_routes = []
     assigned_candidate_keys = set()
 
@@ -2484,7 +2530,7 @@ def api_supply_chain(q: dict) -> dict:
                    if r["direction"] == "out"
                    and float(r.get("produced_year") or 0) > 0
                    and float(r.get("max_prod_year") or 0) > 0]
-        if not outputs:
+        if not outputs or int(industry_id) not in passenger_served_industry_ids:
             continue
         source = items[0]
         for output in outputs:
@@ -2895,6 +2941,8 @@ def api_supply_chain(q: dict) -> dict:
                                 if wh_item is None:
                                     continue
                                 producer_id = int(producer["industry_id"])
+                                if producer_id not in passenger_served_industry_ids:
+                                    continue
                                 key = (warehouse_id, cargo_id)
                                 source = port_sources.setdefault(key, {
                                     "industry_id": warehouse_id,
@@ -3059,10 +3107,15 @@ def api_supply_chain(q: dict) -> dict:
                 continue
             for cargo_id in carried:
                 producers = [r for r in cargo_rows
-                             if int(r["cargo_id"]) == cargo_id and r.get("direction") == "out"
+                             if int(r["industry_id"]) in passenger_served_industry_ids
+                             and int(r["cargo_id"]) == cargo_id and r.get("direction") == "out"
                              and float(r.get("produced_year") or 0) > 0
                              and float(r.get("max_prod_year") or 0) > 0]
-                receivers = receiver_rows_by_cargo.get(cargo_id, [])
+                receivers = [
+                    r for r in receiver_rows_by_cargo.get(cargo_id, [])
+                    if int(r["industry_id"]) in passenger_served_industry_ids
+                    or "export hub" in str(r.get("name") or "").casefold()
+                ]
                 for source_stop in stops:
                     source_producers = [p for p in producers
                                         if stop_matches_industry(source_stop, p)]
