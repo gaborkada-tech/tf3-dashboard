@@ -1,3 +1,6 @@
+## Companion 0.20.5 – 2 January 2027
+- Supply-chain recommendations now include producer and receiving industries only when an active bus line serves the industry's catchment. Export Hubs remain exempt; town receivers are unchanged.
+
 ## Companion 0.20.4 – 1 January 2027
 - Automatic bus and tram purchases and sales now have independent daily limits: up to one purchase and one sale per in-game day. Manual actions count toward the matching limit.
 
