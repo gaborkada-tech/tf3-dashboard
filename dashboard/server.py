@@ -2521,6 +2521,35 @@ def api_supply_chain(q: dict) -> dict:
         "town_receiver_counts_by_cargo": {
             str(k): len(v) for k, v in town_receivers.items()
         },
+        "bus_vehicle_debug": [
+            {
+                "line_id": v.get("line_id"),
+                "carrier": v.get("carrier"),
+                "icon_type": v.get("icon_type"),
+                "model_key": v.get("model_key"),
+            }
+            for v in active_vehicles
+            if str(v.get("carrier") or "").upper() == "ROAD"
+        ][:100],
+        "bus_line_ids": sorted(bus_line_ids),
+        "industry_count": len(industry_stock),
+        "passenger_served_industry_count": len(passenger_served_industry_ids),
+        "passenger_served_industries": [
+            {"industry_id": int(iid), "name": industry_names.get(int(iid), ""),
+             "stock_list": industry_stock.get(iid)}
+            for iid in sorted(passenger_served_industry_ids)
+        ][:100],
+        "producer_output_count_before_passenger_filter": sum(
+            1 for items in by_industry.values() for item in items
+            if item.get("direction") == "out"
+            and float(item.get("max_prod_year") or 0) > 0
+        ),
+        "producer_output_industry_count_before_passenger_filter": len({
+            int(iid) for iid, items in by_industry.items()
+            if any(item.get("direction") == "out"
+                   and float(item.get("max_prod_year") or 0) > 0
+                   for item in items)
+        }),
     }
     for industry_id, items in by_industry.items():
         # An industry is a producer when it has an output cargo with positive annual
