@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "0.20.5"  # companion version (semver); build_release.py reads this line
+VERSION = "0.20.6"  # companion version (semver); build_release.py reads this line
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "collector"))
@@ -2228,9 +2228,10 @@ def api_supply_chain(q: dict) -> dict:
             "station_name": stop.get("station_name") or "", "stop_name": stop.get("stop_name") or ""})
     industry_stock = {r["industry_id"]: r.get("stock_list") for r in rows(
         "SELECT industry_id, stock_list FROM industry WHERE game_id=?", (gid,))}
-    # An industry is considered connected to the passenger network only when an
-    # active bus line (at least one assigned bus) has a stop in its catchment.
-    # This is the reachability gate for both source and receiving industries.
+    # Passenger reachability for industries:
+    # 1) exact station catchment -> industry stock_list match on an active bus line;
+    # 2) fallback: an active bus stop serves a town, and the industry name starts
+    #    with that town's name (e.g. "Ajka Farm").
     bus_line_ids = {
         int(v["line_id"]) for v in active_vehicles
         if v.get("line_id") is not None
@@ -2238,8 +2239,24 @@ def api_supply_chain(q: dict) -> dict:
         and str(v.get("icon_type") or "").casefold() == "bus"
     }
     industry_names = {
-        int(r["industry_id"]): str(r.get("name") or "")
+        int(r["industry_id"]): " ".join(str(r.get("name") or "").casefold().split())
         for r in cargo_rows
+    }
+    bus_served_town_ids = {
+        int(stop["town_id"])
+        for line_id in bus_line_ids
+        for stop in stops_by_line.get(line_id, [])
+        if stop.get("town_id") is not None
+    }
+    town_names_by_id = {
+        int(r["town_id"]): " ".join(str(r.get("name") or "").casefold().split())
+        for r in rows("SELECT town_id, name FROM town WHERE game_id=?", (gid,))
+        if r.get("town_id") is not None and r.get("name")
+    }
+    bus_served_town_names = {
+        town_names_by_id[town_id]
+        for town_id in bus_served_town_ids
+        if town_id in town_names_by_id and town_names_by_id[town_id]
     }
     passenger_served_industry_ids: set[int] = set()
     for industry_id, stock_id in industry_stock.items():
@@ -2247,17 +2264,19 @@ def api_supply_chain(q: dict) -> dict:
             stock_id = int(stock_id) if stock_id is not None else None
         except (TypeError, ValueError):
             stock_id = None
-        name = " ".join(industry_names.get(int(industry_id), "").casefold().split())
-        for line_id in bus_line_ids:
-            for stop in stops_by_line.get(line_id, []):
-                stop_name = " ".join(
-                    (str(stop.get("station_name") or "") + " " + str(stop.get("stop_name") or "")).casefold().split())
-                if ((stock_id is not None and stock_id in stop.get("stock_ids", set()))
-                        or (name and name in stop_name)):
-                    passenger_served_industry_ids.add(int(industry_id))
-                    break
-            if int(industry_id) in passenger_served_industry_ids:
-                break
+        name = industry_names.get(int(industry_id), "")
+        # Prefer the game's actual catchment relation. This is independent of
+        # station/industry display names and uses the exported stock_list IDs.
+        catchment_match = stock_id is not None and any(
+            stock_id in stop.get("stock_ids", set())
+            for line_id in bus_line_ids
+            for stop in stops_by_line.get(line_id, [])
+        )
+        # Town-prefix fallback covers industries within a passenger-connected
+        # town even when they are outside the bus stop's immediate catchment.
+        town_match = any(name.startswith(town_name) for town_name in bus_served_town_names)
+        if catchment_match or town_match:
+            passenger_served_industry_ids.add(int(industry_id))
 
     # Keep only passenger-connected industry receivers and booster targets.
     # Export Hubs are stored separately and intentionally bypass this filter.
